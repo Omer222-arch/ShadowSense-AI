@@ -1,0 +1,53 @@
+"""Data loading, alignment, and dataset/experiment registry."""
+
+from .loader import (
+    BAND_ALIASES,
+    CLEAR,
+    EXPECTED_BANDS,
+    IGNORE,
+    SHADOW,
+    THICK_CLOUD,
+    THIN_CLOUD,
+    VALID_LABEL_CODES,
+    PatchSample,
+    compute_channel_stats,
+    load_patch,
+    normalize_bands,
+    read_geotiff,
+    validate_labels,
+    write_geotiff,
+)
+from .registry import (
+    ExperimentRegistry,
+    compute_file_sha256,
+    is_valid_sha256_hex,
+    load_manifest,
+    nested_train_groups,
+    save_manifest,
+    verify_split_integrity,
+)
+
+__all__ = [
+    "BAND_ALIASES",
+    "CLEAR",
+    "EXPECTED_BANDS",
+    "IGNORE",
+    "SHADOW",
+    "THICK_CLOUD",
+    "THIN_CLOUD",
+    "VALID_LABEL_CODES",
+    "ExperimentRegistry",
+    "PatchSample",
+    "compute_channel_stats",
+    "compute_file_sha256",
+    "is_valid_sha256_hex",
+    "load_manifest",
+    "load_patch",
+    "nested_train_groups",
+    "normalize_bands",
+    "read_geotiff",
+    "save_manifest",
+    "validate_labels",
+    "verify_split_integrity",
+    "write_geotiff",
+]

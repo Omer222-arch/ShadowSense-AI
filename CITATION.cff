@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use this software or experimental protocol, please cite it as below."
+title: "ShadowSense AI: Physics-guided, label-efficient cloud shadow segmentation for Sentinel-2 imagery"
+authors:
+  - family-names: "Md"
+    given-names: "Rayyan"
+version: 0.1.0
+date-released: 2026-12-09
+license: MIT

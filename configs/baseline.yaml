@@ -1,0 +1,16 @@
+# Spectral-only U-Net baseline (B1)
+experiment_name: baseline_unet_b1
+variant: B1_unet
+backbone: unet
+base_channels: 32
+pixel_m: 10.0
+radiometric_scale: 10000.0
+crop_size: 256
+batch_size: 4
+epochs: 20
+patience: 5
+lr: 5.0e-4
+weight_decay: 1.0e-4
+dice_weight: 0.0
+use_class_weights: false
+num_workers: 0

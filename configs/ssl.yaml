@@ -1,0 +1,18 @@
+# Self-supervised U-Net fine-tuning (B2)
+# Enforces Section 7.3 Checkpoint Gate: requires compatible 6-band Sentinel-2 SSL weights.
+experiment_name: ssl_unet_b2
+variant: B2_ssl_unet
+backbone: unet
+base_channels: 32
+ssl_checkpoint: null
+pixel_m: 10.0
+radiometric_scale: 10000.0
+crop_size: 256
+batch_size: 4
+epochs: 20
+patience: 5
+lr: 3.0e-4
+weight_decay: 1.0e-4
+dice_weight: 0.0
+use_class_weights: false
+num_workers: 0
