@@ -66,15 +66,18 @@ pytest -v
 ### 3. Audit, Train, Evaluate, Export
 
 ```powershell
-# Generate synthetic smoke dataset & manifest (or audit your CloudSEN12 manifest)
+# Generate synthetic smoke dataset & manifest (or ingest/audit a real CloudSEN12 subset)
 python scripts/audit.py --generate-smoke --output-dir data_cache/smoke --manifest manifests/smoke_manifest.parquet --db artifacts/registry.db
+
+# Optional: stream a curated CloudSEN12 L2A subset + ESA WorldCover water masks (requires .[ingest])
+python scripts/ingest_cloudsen12.py --product l2a --max-train-rois 30 --max-val-rois 10 --max-test-rois 10 --workers 8 --seed 42
 
 # Train spectral baseline (B1) and hybrid soft-residual (B4)
 python scripts/train.py --config configs/baseline.yaml --manifest manifests/smoke_manifest.parquet --seed 42 --fraction 1.0
 python scripts/train.py --config configs/hybrid.yaml --manifest manifests/smoke_manifest.parquet --seed 42 --fraction 1.0
 
 # Evaluate with ROI-cluster bootstrap
-python scripts/evaluate.py --manifest manifests/smoke_manifest.parquet --split test --models artifacts/runs/
+python scripts/evaluate.py --manifest manifests/smoke_manifest.parquet --split test --checkpoints artifacts/runs/
 
 # Launch Streamlit dashboard (or FastAPI service)
 streamlit run dashboard/app.py

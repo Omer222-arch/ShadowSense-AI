@@ -32,6 +32,10 @@ dev = [
   "pytest>=8.0",
   "httpx>=0.27",
 ]
+ingest = [
+  "tacoreader>=2.4",
+  "aiohttp>=3.9",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

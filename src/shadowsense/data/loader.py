@@ -95,6 +95,7 @@ def write_geotiff(
     transform: Affine,
     nodata: float | int | None = None,
     descriptions: Sequence[str] | None = None,
+    compress: str | None = None,
 ) -> Path:
     """Write a 2D (H, W) or 3D (C, H, W) array to a GeoTIFF preserving CRS and transform."""
     out_path = Path(path)
@@ -109,18 +110,20 @@ def write_geotiff(
     count, height, width = arr.shape
     crs_obj = CRS.from_user_input(crs) if crs is not None else None
 
-    with rasterio.open(
-        out_path,
-        "w",
-        driver="GTiff",
-        height=height,
-        width=width,
-        count=count,
-        dtype=arr.dtype,
-        crs=crs_obj,
-        transform=transform,
-        nodata=nodata,
-    ) as dst:
+    profile: dict[str, Any] = {
+        "driver": "GTiff",
+        "height": height,
+        "width": width,
+        "count": count,
+        "dtype": arr.dtype,
+        "crs": crs_obj,
+        "transform": transform,
+        "nodata": nodata,
+    }
+    if compress:
+        profile["compress"] = compress
+
+    with rasterio.open(out_path, "w", **profile) as dst:
         dst.write(arr)
         if descriptions is not None:
             for idx, desc in enumerate(descriptions, start=1):

@@ -1,5 +1,15 @@
 """Data loading, alignment, and dataset/experiment registry."""
 
+from .cloudsen12 import (
+    CLOUDSEN12_L1C_BAND_INDICES,
+    CLOUDSEN12_L2A_BAND_INDICES,
+    CLOUDSEN12_LABEL_MAP,
+    CLOUDSEN12_WATER_CLASS,
+    extract_cloudsen12_patch_arrays,
+    get_cloudsen12_band_indices,
+    map_cloudsen12_split,
+    select_stratified_rois,
+)
 from .loader import (
     BAND_ALIASES,
     CLEAR,
@@ -30,6 +40,10 @@ from .registry import (
 __all__ = [
     "BAND_ALIASES",
     "CLEAR",
+    "CLOUDSEN12_L1C_BAND_INDICES",
+    "CLOUDSEN12_L2A_BAND_INDICES",
+    "CLOUDSEN12_LABEL_MAP",
+    "CLOUDSEN12_WATER_CLASS",
     "EXPECTED_BANDS",
     "IGNORE",
     "SHADOW",
@@ -40,13 +54,17 @@ __all__ = [
     "PatchSample",
     "compute_channel_stats",
     "compute_file_sha256",
+    "extract_cloudsen12_patch_arrays",
+    "get_cloudsen12_band_indices",
     "is_valid_sha256_hex",
     "load_manifest",
     "load_patch",
+    "map_cloudsen12_split",
     "nested_train_groups",
     "normalize_bands",
     "read_geotiff",
     "save_manifest",
+    "select_stratified_rois",
     "validate_labels",
     "verify_split_integrity",
     "write_geotiff",
