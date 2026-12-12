@@ -1,7 +1,7 @@
 # ShadowSense AI — Project Status, Roadmap & Sentinel-2 Data Guide
 
-> **Last audited:** 2026-12-11  
-> **Verification baseline:** `pytest -v` (`19 passed` across unit, CloudSEN12 ingestion, & E2E smoke tests).  
+> **Last audited:** 2026-12-12  
+> **Verification baseline:** `pytest -v` (`21 passed` across unit, CloudSEN12 ingestion, Phase D config/training, & E2E smoke tests).  
 > **Purpose:** Track exact completion status across engineering, data, experiments (`E01`–`E09`), and publication so you can pick the next task directly.
 
 ---
@@ -11,12 +11,12 @@
 | Workstream | Status | Progress | Notes |
 | :--- | :--- | :--- | :--- |
 | **Core Python Package (`src/shadowsense/`)** | Complete (MVP) | 100% | Data loader, registry, no-wrap solar geometry, U-Net/ResNet18, `ShadowFusion`, masked loss, SSL gate, metrics & ROI bootstrap implemented. |
-| **CLI Scripts (`scripts/`)** | Complete | 100% | `ingest_cloudsen12.py`, `audit.py`, `train.py`, `evaluate.py`, `export.py` implemented and verified. |
-| **Automated Test Suite (`tests/`)** | Passing | 19 / 19 | All §9 invariants + 3 CloudSEN12 ingestion tests pass (`pytest -v`). |
+| **CLI Scripts (`scripts/`)** | Complete | 100% | `ingest_cloudsen12.py`, `audit.py`, `train.py`, `evaluate.py`, `export.py`, `run_phase_d.py`, `profile_cpu.py` implemented and verified. |
+| **Automated Test Suite (`tests/`)** | Passing | 21 / 21 | All §9 invariants + CloudSEN12 ingestion + Phase D setup tests pass (`pytest -v`). |
 | **Local Service & UI (`api/`, `dashboard/`)** | Complete (Prototype) | 100% | FastAPI §6 endpoints and Streamlit §8 inspection dashboard implemented and wired to shared inference service. |
 | **Synthetic Smoke Pipeline (`artifacts/`)** | Complete | 100% | 16 synthetic 128×128 patches (`data_cache/smoke`), `B1` & `B4` smoke checkpoints, `registry.db`, and GeoTIFF exports generated. |
 | **Real Dataset Ingestion (CloudSEN12)** | **Complete (Starter Subset)** | 100% | **250 real `509×509` CloudSEN12 L2A patches** (50 ROIs: 30 train / 10 val / 10 test, `494.46 MB`) + `lc10` water masks ingested into `manifests/cloudsen12_l2a_manifest.parquet`. |
-| **Experiment Matrix (`E01`–`E09`)** | **Not Started (Real Data)** | 0% | Smoke metrics exist only as plumbing proof (`shadow_iou = 0.0` on tiny 16-patch synthetic set). Zero real CloudSEN12 runs yet. |
+| **Experiment Matrix (`E01`–`E09`)** | **In Progress (Seed 42 Val)** | 45% | Seed-42 validation runs complete for `B1` (25% & 100%), `B3`/`B5`/`B6` (25%), `B4` (25% & 100%), `lc10` water FP (`E05`), and CPU profile (`E09`). Multi-seed & `test` eval pending. |
 | **Publication & Demo Package** | Partial | 30% | `README.md`, `CITATION.cff`, `research/literature_matrix.md`, `research/experiment_matrix.md` exist; real results & paper pending. |
 
 ---
@@ -45,22 +45,23 @@
 - [x] Run `scripts/audit.py` on `manifests/cloudsen12_l2a_manifest.parquet` (`250` patches / `50` ROIs: `150 train`, `50 val`, `50 test`, `494.46 MB`, zero ROI/acquisition overlap, synced to `artifacts/cloudsen12_registry.db`).
 - [ ] *(Optional)* Scale subset beyond 50 ROIs (e.g., `--max-train-rois 120 --max-val-rois 40 --max-test-rois 40`) and visually inspect real CloudSEN12 patches + projected priors in `dashboard/app.py`.
 
-### Phase D — Controlled Experiments `E01`–`E09` (Blueprint Weeks 4, 6, 7, 8)
-- [ ] **E01 (`B1_unet`)**: Train repeatable `B1` validation baseline on real CloudSEN12 (`100%` and `25%` ROI budgets, `>= 3` seeds).
+### Phase D — Controlled Experiments `E01`–`E09` (Blueprint Weeks 4, 6, 7, 8) — **IN PROGRESS**
+- [x] **Phase D Setup & Tooling**: Added [configs/hard_geometry.yaml](configs/hard_geometry.yaml), [configs/zero_prior.yaml](configs/zero_prior.yaml), [configs/wrong_azimuth.yaml](configs/wrong_azimuth.yaml), [scripts/run_phase_d.py](scripts/run_phase_d.py), [scripts/profile_cpu.py](scripts/profile_cpu.py), eval-only zero-param path in [scripts/train.py](scripts/train.py), and [tests/test_phase_d_setup.py](tests/test_phase_d_setup.py).
+- [x] **E01 (`B1_unet` seed 42)**: Trained `B1` at `25%` (`shadow_iou=0.2681`, `miou=0.3883`, `best_epoch=10`) and `100%` (`shadow_iou=0.2699`, `miou=0.4033`, `best_epoch=12`) on `manifests/cloudsen12_l2a_manifest.parquet`; still need `>= 3` seeds.
 - [ ] **E02 (`B2_ssl_unet`)**: Acquire or pretrain a verified 6-band Sentinel-2 SSL checkpoint (MoCo/DeepCluster) passing `verify_and_load_ssl_encoder`, or formally record deferral under §7.3 Checkpoint Gate.
-- [ ] **E03 (`B3`, `B4`, `B5`)**: Train & compare `B3_hard_geometry`, `B4_soft_residual` (frozen `B1` + joint fine-tune check), and `B5_zero_prior` parameter-count control on validation. (Add dedicated YAML configs `configs/hard_geometry.yaml`, `configs/zero_prior.yaml`, `configs/wrong_azimuth.yaml` for reproducibility.)
-- [ ] **E04 (Label Curves)**: Run nested `10%`, `25%`, `50%`, `100%` ROI training budgets across `>= 3` seeds for `B1` vs `B4` (primary endpoint: `25%` shadow IoU).
-- [ ] **E05 (Water / Dark Surfaces)**: Evaluate water false-positive rate on independent water-occurrence subset.
+- [x] **E03 (`B3`, `B4`, `B5` seed 42 val)**: Completed `25%` validation runs (`B3_hard_geometry=0.2291`, `B4_soft_residual=0.2669`, `B5_zero_prior=0.2670`) + `100%` `B4` (`0.2667`). *Diagnostic finding:* `B3` drops recall (`0.4628 → 0.3729`), while frozen `B4` with unweighted CE barely moves from `B1` (`epoch 1`); joint `B4` fine-tuning and class-weighted CE + Dice remain to be tested on `val`.
+- [ ] **E04 (Label Curves)**: Add `10%` and `50%` budgets and run across `>= 3` seeds (only `25%` and `100%` at `seed=42` run so far).
+- [x] **E05 (Water / Dark Surfaces, seed 42 val)**: Evaluated `water_fp_rate` across `1,062,350` `lc10` water pixels (`B1_25%=0.6040`, `B1_100%=0.5914`, `B3_25%=0.5180`, `B4_25%=0.6034`) in `artifacts/cloudsen12_eval/val_summary.json`.
 - [ ] **E06 (Height Sensitivity)**: Sweep `heights_m` bounds on validation (`0.5–8 km` vs narrower/wider ranges).
-- [ ] **E07 (Negative Controls)**: Run `B6_wrong_azimuth` (+180° offset) and missing solar-angle fallback checks on real validation patches.
+- [x] **E07 (`B6_wrong_azimuth` seed 42 val)**: Completed `B6_wrong_azimuth` (`25%` `shadow_iou=0.2668`); missing solar-angle fallback evaluation on real validation patches pending.
 - [ ] **E08 (Generalization & Borders)**: Evaluate regional holdout + off-patch cloud border subsets (partial-context recall).
-- [ ] **E09 (CPU Profiling)**: Add a benchmark script (e.g., `scripts/profile_cpu.py`) measuring latency (ms/patch) and peak RAM for `B1` vs `B4`.
-- [ ] **External Baselines (`B0` / CloudS2Mask)**: Optional comparison against Fmask 5 / Sen2Cor / CloudS2Mask outputs on matching test ROIs.
-- [ ] **Locked Test Evaluation**: Freeze hyperparameters & thresholds, run `scripts/evaluate.py --split test` once, and generate final ROI-bootstrap tables.
+- [x] **E09 (CPU Profiling)**: Profiled `509×509` CPU inference in `artifacts/cloudsen12_eval/cpu_profile.json` (`B1`: `682.8 ms/patch`, `1.93M` params; `B4`: `724.0 ms/patch` [+6.0%], `1.93M` params, `37.57 MB` peak Python alloc).
+- [ ] **External Baselines (`B0` / CloudS2Mask)**: Optional comparison against Sen2Cor (`cloudmask_sen2cor` in `cloudsen12-extra`) / Fmask 5 / CloudS2Mask on matching ROIs.
+- [ ] **Locked Test Evaluation**: Freeze hyperparameters & thresholds on validation, then run `scripts/evaluate.py --split test` once.
 
 ### Phase E — Cleanup, Docs & Publication (Blueprint Week 10)
 - [x] Fix minor doc/CLI mismatch in `README.md` (`scripts/evaluate.py` uses `--checkpoints`, whereas `README.md` example previously showed `--models`).
-- [ ] Add `scripts/` batch runner or Makefile/PowerShell runner for `E01`–`E09` multi-seed sweeps.
+- [x] Add `scripts/run_phase_d.py` batch runner for multi-seed/multi-fraction sweeps.
 - [ ] Update `README.md` with real measured results, failure cases, and final artifact links.
 - [ ] Prepare 3-minute demo and workshop/conference manuscript (*Soft Geometry Priors for Label-Efficient Sentinel-2 Cloud Shadow Segmentation*).
 
@@ -68,12 +69,12 @@
 
 ## 3. Recommended Next Tasks (Pick One)
 
-1. **Best Immediate Task — Real Baseline Training & `E01`/`E03`/`E04` Setup (`Phase D`):**  
-   Run `B1_unet` (`configs/baseline.yaml`) and `B4_soft_residual` (`configs/hybrid.yaml` with frozen `B1` checkpoint) on `manifests/cloudsen12_l2a_manifest.parquet` (starting with `25%` and `100%` ROI fractions) to establish real CloudSEN12 validation metrics.
-2. **Quick Engineering Polish (`30 mins`):**  
-   Add dedicated YAML configs for ablation controls (`B3_hard_geometry`, `B5_zero_prior`, `B6_wrong_azimuth`), add `scripts/profile_cpu.py` (`E09`), and visually inspect real CloudSEN12 predictions in `dashboard/app.py`.
-3. **Scale Dataset / External Holdouts (`Optional`):**  
-   Re-run `scripts/ingest_cloudsen12.py` with higher ROI counts (it resumes from cache) or add a Planetary Computer STAC connector for held-out regional Sentinel-2 scenes (`E08`).
+1. **Best Immediate Task — Improve `B1`/`B4` Loss & Joint Fusion on Validation (`Phase D`, `E03`):**  
+   Test `use_class_weights: true` + `dice_weight: 0.5` and/or `freeze_backbone: false` (joint `B4` fine-tuning) on `val`, since seed-42 validation showed unweighted CE with a frozen `B1` backbone left `B4` (`0.2669`) and `water_fp_rate` (`0.6034`) virtually unchanged from `B1` (`0.2681`, `0.6040`).
+2. **Multi-Seed Label Curve (`E04`):**  
+   Run `scripts/run_phase_d.py --seeds 42 43 44 --fractions 0.10 0.25 0.50 1.0 --variants B1 B3 B4 B5 B6` once the training recipe is tuned on validation (or scale CloudSEN12 ROIs first).
+3. **Height Sweep, Border Subset & SSL Decision (`E06`, `E08`, `E02`):**  
+   Run validation `heights_m` sensitivity sweep (`E06`), off-patch cloud border stratification (`E08`), and record SSL checkpoint gate status (`E02`), then open the locked `test` split once.
 
 ---
 

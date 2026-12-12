@@ -1,0 +1,114 @@
+"""Phase D experiment matrix runner (E01, E03, E04, E07) with resumable checkpoints."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+try:
+    from scripts.train import train_from_config
+except ModuleNotFoundError:
+    from train import train_from_config
+
+
+def _run_or_load(
+    cfg_path: Path,
+    manifest_path: Path,
+    seed: int,
+    fraction: float,
+    output_dir: Path,
+    db_path: Path | None,
+    baseline_checkpoint: Path | None = None,
+    epochs_override: int | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    if baseline_checkpoint is not None:
+        cfg["baseline_checkpoint"] = str(baseline_checkpoint)
+    if epochs_override is not None:
+        cfg["epochs"] = int(epochs_override)
+
+    run_name = f"{cfg.get('experiment_name', cfg['variant'])}_f{int(round(fraction * 100))}_s{seed}"
+    summary_path = output_dir / run_name / "summary.json"
+    ckpt_path = output_dir / run_name / "best.pt"
+    if not overwrite and summary_path.exists() and ckpt_path.exists():
+        print(f"[skip] {run_name} already exists at {summary_path}", flush=True)
+        return json.loads(summary_path.read_text(encoding="utf-8"))
+
+    return train_from_config(
+        cfg=cfg,
+        manifest_path=manifest_path,
+        seed=seed,
+        fraction=fraction,
+        output_dir=output_dir,
+        db_path=db_path,
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run Phase D experiments (B1, B3, B4, B5, B6).")
+    parser.add_argument("--manifest", type=Path, default=Path("manifests/cloudsen12_l2a_manifest.parquet"))
+    parser.add_argument("--output-dir", type=Path, default=Path("artifacts/cloudsen12_runs"))
+    parser.add_argument("--db", type=Path, default=Path("artifacts/cloudsen12_registry.db"))
+    parser.add_argument("--seeds", type=int, nargs="+", default=[42])
+    parser.add_argument("--fractions", type=float, nargs="+", default=[0.25, 1.0])
+    parser.add_argument(
+        "--variants",
+        type=str,
+        nargs="+",
+        default=["B1", "B4"],
+        choices=["B1", "B3", "B4", "B5", "B6"],
+    )
+    parser.add_argument("--epochs", type=int, default=None, help="Optional epoch cap override for all runs.")
+    parser.add_argument("--overwrite", action="store_true")
+    args = parser.parse_args()
+
+    cfg_map = {
+        "B1": Path("configs/baseline.yaml"),
+        "B3": Path("configs/hard_geometry.yaml"),
+        "B4": Path("configs/hybrid.yaml"),
+        "B5": Path("configs/zero_prior.yaml"),
+        "B6": Path("configs/wrong_azimuth.yaml"),
+    }
+
+    summaries: list[dict[str, Any]] = []
+    for seed in args.seeds:
+        for frac in args.fractions:
+            b1_summary = _run_or_load(
+                cfg_path=cfg_map["B1"],
+                manifest_path=args.manifest,
+                seed=seed,
+                fraction=frac,
+                output_dir=args.output_dir,
+                db_path=args.db,
+                epochs_override=args.epochs,
+                overwrite=args.overwrite,
+            )
+            summaries.append(b1_summary)
+            b1_ckpt = Path(b1_summary["checkpoint_path"])
+
+            for v in args.variants:
+                if v == "B1":
+                    continue
+                s = _run_or_load(
+                    cfg_path=cfg_map[v],
+                    manifest_path=args.manifest,
+                    seed=seed,
+                    fraction=frac,
+                    output_dir=args.output_dir,
+                    db_path=args.db,
+                    baseline_checkpoint=b1_ckpt,
+                    epochs_override=args.epochs,
+                    overwrite=args.overwrite,
+                )
+                summaries.append(s)
+
+    print(json.dumps({"completed_runs": len(summaries), "summaries": summaries}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

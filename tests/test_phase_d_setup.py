@@ -1,0 +1,45 @@
+"""Unit tests for Phase D experiment configurations and B3 eval-only training path."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+
+from scripts.audit import generate_smoke_dataset
+from scripts.train import train_from_config
+from shadowsense.models.fusion import MODEL_VARIANTS
+
+
+def test_phase_d_configs_valid() -> None:
+    expected = {
+        "configs/baseline.yaml": "B1_unet",
+        "configs/ssl.yaml": "B2_ssl_unet",
+        "configs/hard_geometry.yaml": "B3_hard_geometry",
+        "configs/hybrid.yaml": "B4_soft_residual",
+        "configs/zero_prior.yaml": "B5_zero_prior",
+        "configs/wrong_azimuth.yaml": "B6_wrong_azimuth",
+    }
+    for rel, variant in expected.items():
+        cfg = yaml.safe_load(Path(rel).read_text(encoding="utf-8"))
+        assert cfg["variant"] == variant
+        assert cfg["variant"] in MODEL_VARIANTS
+
+
+def test_b3_hard_geometry_frozen_baseline_training_path(tmp_path: Path) -> None:
+    data_dir = tmp_path / "smoke"
+    manifest = tmp_path / "manifest.parquet"
+    db = tmp_path / "reg.db"
+    generate_smoke_dataset(data_dir, manifest, db, seed=42, size=64)
+
+    runs_dir = tmp_path / "runs"
+    b1_cfg = yaml.safe_load(Path("configs/baseline.yaml").read_text(encoding="utf-8"))
+    b1_cfg["epochs"] = 1
+    b1_cfg["crop_size"] = 64
+    b1_sum = train_from_config(b1_cfg, manifest, seed=42, fraction=1.0, output_dir=runs_dir, db_path=db)
+
+    b3_cfg = yaml.safe_load(Path("configs/hard_geometry.yaml").read_text(encoding="utf-8"))
+    b3_cfg["baseline_checkpoint"] = b1_sum["checkpoint_path"]
+    b3_sum = train_from_config(b3_cfg, manifest, seed=42, fraction=1.0, output_dir=runs_dir, db_path=db)
+    assert b3_sum["variant"] == "B3_hard_geometry"
+    assert Path(b3_sum["checkpoint_path"]).exists()

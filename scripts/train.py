@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import time
 from pathlib import Path
 from typing import Any
 
@@ -235,11 +236,6 @@ def train_from_config(
     ).to(device)
 
     trainable_params = [p for p in model.parameters() if p.requires_grad]
-    optimizer = torch.optim.AdamW(
-        trainable_params,
-        lr=float(cfg.get("lr", 5e-4)),
-        weight_decay=float(cfg.get("weight_decay", 1e-4)),
-    )
 
     run_name = f"{cfg.get('experiment_name', variant)}_f{int(round(fraction * 100))}_s{seed}"
     run_dir = output_dir / run_name
@@ -254,57 +250,102 @@ def train_from_config(
     epochs_no_improve = 0
     history: list[dict[str, Any]] = []
 
-    for epoch in range(1, epochs + 1):
-        model.train()
-        if freeze_backbone:
-            model.backbone.eval()
-
-        total_loss = 0.0
-        n_batches = 0
-        for batch in train_loader:
-            images = batch["image"].to(device)
-            targets = batch["label"].to(device)
-            az = [None if np.isnan(x) else float(x) for x in batch["sun_azimuth"].numpy()]
-            zen = [None if np.isnan(x) else float(x) for x in batch["sun_zenith"].numpy()]
-
-            optimizer.zero_grad()
-            out = model(images, sun_azimuth=az, sun_zenith=zen)
-            loss = criterion(out["logits"], targets)
-            loss.backward()
-            optimizer.step()
-
-            total_loss += float(loss.item())
-            n_batches += 1
-
+    if not trainable_params:
+        # Deterministic zero-parameter evaluation variant (e.g., B3_hard_geometry on frozen B1)
+        t0 = time.perf_counter()
         val_metrics = _evaluate_loader(model, val_loader, device)
-        val_iou = float(val_metrics["shadow_iou"])
-        train_loss = total_loss / max(1, n_batches)
-        history.append({"epoch": epoch, "train_loss": train_loss, **val_metrics})
-
-        if val_iou >= best_iou:
-            best_iou = val_iou
-            best_epoch = epoch
-            best_val_metrics = val_metrics
-            epochs_no_improve = 0
-            torch.save(
-                {
-                    "model_state_dict": model.state_dict(),
-                    "config": {**cfg, "seed": seed, "label_fraction": fraction},
-                    "norm_stats": {
-                        "mean": mean.tolist(),
-                        "std": std.tolist(),
-                        "radiometric_scale": scale,
-                    },
-                    "train_patch_ids": train_ids,
-                    "best_epoch": best_epoch,
-                    "val_metrics": best_val_metrics,
+        elapsed_s = time.perf_counter() - t0
+        best_iou = float(val_metrics["shadow_iou"])
+        best_epoch = 0
+        best_val_metrics = val_metrics
+        history.append({"epoch": 0, "train_loss": 0.0, "elapsed_s": elapsed_s, **val_metrics})
+        print(
+            f"[{run_name}] eval-only (no trainable params) "
+            f"val_shadow_iou={best_iou:.4f} val_miou={float(val_metrics['miou']):.4f} "
+            f"({elapsed_s:.1f}s)",
+            flush=True,
+        )
+        torch.save(
+            {
+                "model_state_dict": model.state_dict(),
+                "config": {**cfg, "seed": seed, "label_fraction": fraction},
+                "norm_stats": {
+                    "mean": mean.tolist(),
+                    "std": std.tolist(),
+                    "radiometric_scale": scale,
                 },
-                ckpt_path,
+                "train_patch_ids": train_ids,
+                "best_epoch": best_epoch,
+                "val_metrics": best_val_metrics,
+            },
+            ckpt_path,
+        )
+    else:
+        optimizer = torch.optim.AdamW(
+            trainable_params,
+            lr=float(cfg.get("lr", 5e-4)),
+            weight_decay=float(cfg.get("weight_decay", 1e-4)),
+        )
+
+        for epoch in range(1, epochs + 1):
+            t0 = time.perf_counter()
+            model.train()
+            if freeze_backbone:
+                model.backbone.eval()
+
+            total_loss = 0.0
+            n_batches = 0
+            for batch in train_loader:
+                images = batch["image"].to(device)
+                targets = batch["label"].to(device)
+                az = [None if np.isnan(x) else float(x) for x in batch["sun_azimuth"].numpy()]
+                zen = [None if np.isnan(x) else float(x) for x in batch["sun_zenith"].numpy()]
+
+                optimizer.zero_grad()
+                out = model(images, sun_azimuth=az, sun_zenith=zen)
+                loss = criterion(out["logits"], targets)
+                loss.backward()
+                optimizer.step()
+
+                total_loss += float(loss.item())
+                n_batches += 1
+
+            val_metrics = _evaluate_loader(model, val_loader, device)
+            val_iou = float(val_metrics["shadow_iou"])
+            train_loss = total_loss / max(1, n_batches)
+            elapsed_s = time.perf_counter() - t0
+            history.append({"epoch": epoch, "train_loss": train_loss, "elapsed_s": elapsed_s, **val_metrics})
+            print(
+                f"[{run_name}] epoch {epoch}/{epochs} loss={train_loss:.4f} "
+                f"val_shadow_iou={val_iou:.4f} val_miou={float(val_metrics['miou']):.4f} "
+                f"({elapsed_s:.1f}s)",
+                flush=True,
             )
-        else:
-            epochs_no_improve += 1
-            if epochs_no_improve >= patience:
-                break
+
+            if val_iou >= best_iou:
+                best_iou = val_iou
+                best_epoch = epoch
+                best_val_metrics = val_metrics
+                epochs_no_improve = 0
+                torch.save(
+                    {
+                        "model_state_dict": model.state_dict(),
+                        "config": {**cfg, "seed": seed, "label_fraction": fraction},
+                        "norm_stats": {
+                            "mean": mean.tolist(),
+                            "std": std.tolist(),
+                            "radiometric_scale": scale,
+                        },
+                        "train_patch_ids": train_ids,
+                        "best_epoch": best_epoch,
+                        "val_metrics": best_val_metrics,
+                    },
+                    ckpt_path,
+                )
+            else:
+                epochs_no_improve += 1
+                if epochs_no_improve >= patience:
+                    break
 
     summary = {
         "run_name": run_name,
