@@ -12,6 +12,10 @@ from scripts.evaluate import evaluate_checkpoint
 from scripts.train import train_from_config
 from shadowsense.data.loader import read_geotiff
 from shadowsense.data.registry import load_manifest
+from shadowsense.inference import load_model_from_checkpoint, resolve_registered_artifact
+import json
+import pytest
+import torch
 
 
 def test_end_to_end_smoke_pipeline_and_api(tmp_path: Path) -> None:
@@ -107,6 +111,10 @@ def test_end_to_end_smoke_pipeline_and_api(tmp_path: Path) -> None:
     assert r_pred_ok.status_code == 200
     pred_ok = r_pred_ok.json()
     assert pred_ok["geometry_status"] == "available"
+    assert "context_coverage" in pred_ok and 0.0 <= pred_ok["context_coverage"] <= 1.0
+    assert "zero_support_fraction" in pred_ok
+    assert "checkpoint_sha256" in pred_ok and len(pred_ok["checkpoint_sha256"]) == 64
+    assert pred_ok["original_shape"] == [6, 64, 64]
 
     r_pred_fallback = client.post("/predict", json={"patch_id": "roi_te_02_p01", "model_id": model_id})
     assert r_pred_fallback.status_code == 200
@@ -131,3 +139,18 @@ def test_end_to_end_smoke_pipeline_and_api(tmp_path: Path) -> None:
     assert client.get("/runs/nonexistent").status_code == 404
     assert client.get("/artifacts/nonexistent").status_code == 404
     assert client.post("/predict", json={"patch_id": "roi_te_01_p00", "model_id": "missing_model"}).status_code == 503
+
+    # Security checks (Review p.4): path traversal out of artifacts_dir and untrusted checkpoint
+    outside_file = tmp_path / "secret.tif"
+    outside_file.write_bytes(b"secret")
+    idx_path = artifacts_dir / "artifact_index.json"
+    idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+    idx_data["evil-id"] = str(outside_file.resolve())
+    idx_path.write_text(json.dumps(idx_data), encoding="utf-8")
+    assert resolve_registered_artifact("evil-id", artifacts_dir=artifacts_dir) is None
+    assert client.get("/artifacts/evil-id").status_code == 404
+
+    bad_ckpt = tmp_path / "untrusted.pt"
+    torch.save({"config": {"variant": "UNKNOWN_BAD"}, "model_state_dict": {}}, bad_ckpt)
+    with pytest.raises(ValueError, match="unknown variant"):
+        load_model_from_checkpoint(bad_ckpt)

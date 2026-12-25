@@ -128,3 +128,73 @@ def test_paired_roi_bootstrap() -> None:
     res = paired_roi_bootstrap(roi_a, roi_b, n_bootstrap=200, seed=42)
     assert res["diff_point"] == pytest.approx(0.3, abs=1e-6)
     assert res["ci_low"] > 0.0
+
+
+def test_support_zero_fallback_and_mixed_batch_nan_safety() -> None:
+    torch.manual_seed(0)
+    backbone = UNet(in_channels=6, num_classes=4, base_channels=8)
+    model = ShadowSenseModel(backbone=backbone, variant="B4_soft_residual", heights_m=[200.0])
+    model.eval()
+    assert model.fusion is not None
+    for p in model.fusion.parameters():
+        torch.nn.init.normal_(p, mean=0.5, std=0.1)
+
+    # Direct ShadowFusion NaN-in-inactive-branch check (Review p.6: multiplying NaN by 0 still gave NaN)
+    logits = torch.randn(2, 4, 16, 16)
+    prior_nan = torch.zeros(2, 1, 16, 16)
+    prior_nan[1, :, :4, :4] = float("nan")
+    nir_nan = torch.randn(2, 1, 16, 16)
+    nir_nan[1, :, :4, :4] = float("nan")
+    avail = torch.tensor([1.0, 0.0]).view(2, 1, 1, 1).expand(2, 1, 16, 16)
+    support = torch.ones(2, 1, 16, 16)
+    support[0, :, :4, :] = 0.0
+    fused = model.fusion(logits, prior_nan, nir_nan, avail, support=support)
+    assert torch.all(torch.isfinite(fused))
+    torch.testing.assert_close(fused[1], logits[1], atol=0.0, rtol=0.0)
+    torch.testing.assert_close(fused[0, 3, :4, :], logits[0, 3, :4, :], atol=0.0, rtol=0.0)
+
+    # End-to-end mixed batch on ShadowSenseModel: sample 0 valid, sample 1 missing angles
+    x = torch.randn(2, 6, 32, 32)
+    out_mixed = model(x, sun_azimuth=[0.0, None], sun_zenith=[60.0, 30.0])
+    assert torch.all(torch.isfinite(out_mixed["logits"]))
+    # Sample 1 (available == 0) must match baseline logits identically
+    torch.testing.assert_close(
+        out_mixed["logits"][1], out_mixed["baseline_logits"][1], atol=0.0, rtol=0.0
+    )
+
+    # On sample 0 (az=0, zen=60, h=200m -> dr=35 > H=32 -> zero support everywhere on 32x32)
+    sup0 = out_mixed["support"][0, 0]
+    zero_sup_mask = sup0 <= 0.0
+    assert torch.any(zero_sup_mask)
+    torch.testing.assert_close(
+        out_mixed["logits"][0, 3][zero_sup_mask],
+        out_mixed["baseline_logits"][0, 3][zero_sup_mask],
+        atol=0.0,
+        rtol=0.0,
+    )
+
+
+def test_support_only_shuffled_cloud_and_clear_water_retention() -> None:
+    backbone = UNet(in_channels=6, num_classes=4, base_channels=8)
+    x = torch.randn(1, 6, 32, 32)
+
+    m_sup = ShadowSenseModel(backbone=backbone, variant="B5_support_only", heights_m=[100.0])
+    out_sup = m_sup(x, sun_azimuth=[45.0], sun_zenith=[45.0])
+    assert float(out_sup["prior"].sum()) == 0.0
+    assert float(out_sup["support"].sum()) > 0.0
+
+    m_shuf = ShadowSenseModel(backbone=backbone, variant="B6_shuffled_cloud", heights_m=[100.0])
+    out_shuf = m_shuf(x, sun_azimuth=[45.0], sun_zenith=[45.0])
+    assert out_shuf["logits"].shape == (1, 4, 32, 32)
+
+    acc = ConfusionAccumulator()
+    target = np.zeros((4, 4), dtype=np.uint8)
+    water = np.zeros((4, 4), dtype=bool)
+    water[:2, :] = True  # 8 water pixels
+    pred = np.zeros((4, 4), dtype=np.uint8)
+    pred[0, :2] = SHADOW  # 2 false-positive water pixels -> 25% FP, 75% retention
+    acc.update(pred, target, roi_id="r1", water_mask=water)
+    m = acc.compute()
+    assert m["water_fp_rate"] == pytest.approx(0.25)
+    assert m["clear_water_retention"] == pytest.approx(0.75)
+

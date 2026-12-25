@@ -1,0 +1,20 @@
+# Spatial support control (B5_support_only) — keeps real in-bounds support map, zero cloud prior
+experiment_name: support_only_b5
+variant: B5_support_only
+backbone: unet
+base_channels: 32
+pixel_m: 10.0
+radiometric_scale: 10000.0
+heights_m: [500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500, 7000, 7500, 8000]
+combine: max
+freeze_backbone: true
+baseline_checkpoint: null
+crop_size: 256
+batch_size: 4
+epochs: 15
+patience: 5
+lr: 5.0e-4
+weight_decay: 1.0e-4
+dice_weight: 0.0
+use_class_weights: false
+num_workers: 0

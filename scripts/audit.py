@@ -24,6 +24,7 @@ from shadowsense.data.loader import (
 from shadowsense.data.registry import (
     ExperimentRegistry,
     compute_file_sha256,
+    compute_manifest_digest,
     load_manifest,
     save_manifest,
     verify_split_integrity,
@@ -61,11 +62,11 @@ def generate_smoke_dataset(
     ]
 
     crs = CRS.from_epsg(32632)
-    transform = from_origin(500000.0, 5000000.0, 10.0, 10.0)
     rows: list[dict] = []
 
     for roi_idx, (roi_id, split, base_az, base_zen, valid_angles) in enumerate(roi_specs):
         for p_idx in range(2):
+            transform = from_origin(500000.0 + roi_idx * 10000.0 + p_idx * 2000.0, 5000000.0, 10.0, 10.0)
             patch_id = f"{roi_id}_p{p_idx:02d}"
             az = float((base_az + p_idx * 10.0) % 360.0)
             zen = float(base_zen + p_idx * 2.0)
@@ -189,6 +190,17 @@ def audit_manifest(manifest_path: Path, db_path: Path | None = None, verify_chec
             for code in class_counts:
                 class_counts[code] += int(np.sum(sample.label == code))
 
+    # Cross-split spatial footprint / identical (crs, transform, shape) check (Review p.3)
+    spatial_keys = (
+        df["crs"].astype(str) + "|" + df["transform"].astype(str) + "|" + df["shape"].astype(str)
+    )
+    spatial_splits = df.assign(_sp=spatial_keys).groupby("_sp")["split"].nunique()
+    leaking_footprints = spatial_splits[spatial_splits > 1].index.tolist()
+    if leaking_footprints:
+        raise ValueError(
+            f"Identical spatial footprint (crs|transform|shape) found across splits: {leaking_footprints[:3]}"
+        )
+
     if db_path is not None:
         reg = ExperimentRegistry(db_path)
         reg.sync_manifest(df)
@@ -197,7 +209,9 @@ def audit_manifest(manifest_path: Path, db_path: Path | None = None, verify_chec
         "num_patches": len(df),
         "num_rois": int(df["roi_id"].nunique()),
         "splits": df["split"].value_counts().to_dict(),
+        "manifest_digest": compute_manifest_digest(df),
         "missing_or_invalid_angles": missing_angles,
+        "valid_angle_rate": float((len(df) - missing_angles) / max(1, len(df))),
         "class_pixel_counts": {str(k): v for k, v in class_counts.items()},
     }
 

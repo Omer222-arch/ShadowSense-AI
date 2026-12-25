@@ -92,6 +92,28 @@ def verify_split_integrity(df: pd.DataFrame) -> None:
                     f"Acquisition leakage across splits detected for acquisition_id(s): {leaking_acqs}"
                 )
 
+    sha_norm = df["sha256"].astype(str).str.lower()
+    sha_splits = df.assign(_sha_norm=sha_norm).groupby("_sha_norm")["split"].nunique()
+    leaking_shas = sha_splits[sha_splits > 1].index.tolist()
+    if leaking_shas:
+        raise ValueError(
+            f"Duplicate raster content (sha256) across splits detected: {leaking_shas[:5]}"
+        )
+
+
+def compute_manifest_digest(df: pd.DataFrame) -> str:
+    """Compute a deterministic SHA-256 digest over sorted (patch_id, roi_id, split, sha256) rows."""
+    records = sorted(
+        (
+            str(r.patch_id),
+            str(r.roi_id),
+            str(r.split),
+            str(r.sha256).lower(),
+        )
+        for r in df.itertuples(index=False)
+    )
+    return compute_dict_sha256(records)
+
 
 def load_manifest(path: str | Path, verify: bool = True) -> pd.DataFrame:
     """Load dataset manifest from Parquet (or CSV) and optionally verify invariants."""
@@ -173,9 +195,11 @@ class ExperimentRegistry:
     );
     CREATE TABLE IF NOT EXISTS run (
         id TEXT PRIMARY KEY NOT NULL,
-        config_hash TEXT NOT NULL,
-        model_hash TEXT NOT NULL,
-        status TEXT NOT NULL CHECK(status IN ('pending','complete','failed'))
+        config_hash TEXT NOT NULL CHECK(length(config_hash)=64),
+        model_hash TEXT NOT NULL CHECK(length(model_hash)=64),
+        status TEXT NOT NULL CHECK(status IN ('pending','complete','failed')),
+        manifest_hash TEXT DEFAULT '',
+        artifact_uri TEXT DEFAULT ''
     );
     """
 
@@ -192,6 +216,12 @@ class ExperimentRegistry:
     def _init_db(self) -> None:
         with self._connect() as conn:
             conn.executescript(self.SCHEMA_SQL)
+            # Migrate older run tables lacking manifest_hash/artifact_uri columns
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(run)").fetchall()}
+            if "manifest_hash" not in cols:
+                conn.execute("ALTER TABLE run ADD COLUMN manifest_hash TEXT DEFAULT ''")
+            if "artifact_uri" not in cols:
+                conn.execute("ALTER TABLE run ADD COLUMN artifact_uri TEXT DEFAULT ''")
 
     def register_roi(self, roi_id: str, split: str) -> None:
         if split not in VALID_SPLITS:
@@ -240,26 +270,46 @@ class ExperimentRegistry:
                 elif existing_patch[0] != digest:
                     raise ValueError(f"Patch {row.patch_id!r} checksum mismatch with registry!")
 
-    def record_run(self, run_id: str, config_hash: str, model_hash: str, status: str) -> None:
+    def record_run(
+        self,
+        run_id: str,
+        config_hash: str,
+        model_hash: str,
+        status: str,
+        manifest_hash: str = "",
+        artifact_uri: str = "",
+    ) -> None:
         if status not in VALID_RUN_STATUSES:
             raise ValueError(f"Invalid run status {status!r}")
+        cfg_h = str(config_hash).lower()
+        mdl_h = str(model_hash).lower()
+        if not is_valid_sha256_hex(cfg_h):
+            raise ValueError(f"Malformed config_hash SHA-256: {config_hash!r}")
+        if not is_valid_sha256_hex(mdl_h):
+            raise ValueError(f"Malformed model_hash SHA-256: {model_hash!r}")
+        if manifest_hash and not is_valid_sha256_hex(str(manifest_hash).lower()):
+            raise ValueError(f"Malformed manifest_hash SHA-256: {manifest_hash!r}")
+
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO run (id, config_hash, model_hash, status)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO run (id, config_hash, model_hash, status, manifest_hash, artifact_uri)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     config_hash=excluded.config_hash,
                     model_hash=excluded.model_hash,
-                    status=excluded.status
+                    status=excluded.status,
+                    manifest_hash=excluded.manifest_hash,
+                    artifact_uri=excluded.artifact_uri
                 """,
-                (run_id, config_hash, model_hash, status),
+                (run_id, cfg_h, mdl_h, status, str(manifest_hash).lower(), str(artifact_uri)),
             )
 
     def get_run(self, run_id: str) -> dict[str, str] | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT id, config_hash, model_hash, status FROM run WHERE id = ?", (run_id,)
+                "SELECT id, config_hash, model_hash, status, manifest_hash, artifact_uri FROM run WHERE id = ?",
+                (run_id,),
             ).fetchone()
         if row is None:
             return None
@@ -268,4 +318,6 @@ class ExperimentRegistry:
             "config_hash": row[1],
             "model_hash": row[2],
             "status": row[3],
+            "manifest_hash": row[4] or "",
+            "artifact_uri": row[5] or "",
         }

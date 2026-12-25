@@ -61,7 +61,7 @@ def main() -> None:
         type=str,
         nargs="+",
         default=["B1", "B4"],
-        choices=["B1", "B3", "B4", "B5", "B6"],
+        choices=["B1", "B3", "B4", "B5", "B5_support", "B6", "B6_shuffled"],
     )
     parser.add_argument("--epochs", type=int, default=None, help="Optional epoch cap override for all runs.")
     parser.add_argument("--overwrite", action="store_true")
@@ -72,7 +72,9 @@ def main() -> None:
         "B3": Path("configs/hard_geometry.yaml"),
         "B4": Path("configs/hybrid.yaml"),
         "B5": Path("configs/zero_prior.yaml"),
+        "B5_support": Path("configs/support_only.yaml"),
         "B6": Path("configs/wrong_azimuth.yaml"),
+        "B6_shuffled": Path("configs/shuffled_cloud.yaml"),
     }
 
     summaries: list[dict[str, Any]] = []

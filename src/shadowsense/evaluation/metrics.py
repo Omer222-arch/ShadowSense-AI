@@ -74,6 +74,9 @@ def compute_metrics_from_confusion(
     water_fp_rate = (
         float(water_shadow_fp / water_valid_pixels) if water_valid_pixels > 0 else None
     )
+    clear_water_retention = (
+        float(1.0 - water_fp_rate) if water_fp_rate is not None else None
+    )
 
     return {
         "shadow_iou": shadow_iou,
@@ -87,6 +90,7 @@ def compute_metrics_from_confusion(
         "shadow_fp": int(fp_s),
         "shadow_fn": int(fn_s),
         "water_fp_rate": water_fp_rate,
+        "clear_water_retention": clear_water_retention,
         "water_valid_pixels": int(water_valid_pixels),
     }
 

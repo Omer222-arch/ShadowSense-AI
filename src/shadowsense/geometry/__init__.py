@@ -6,7 +6,10 @@ from .projection import (
     prior,
     prior_batch,
     prior_from_transform,
+    prior_with_support,
     shift,
+    shuffle_cloud_map,
+    validate_heights,
 )
 
 __all__ = [
@@ -15,5 +18,8 @@ __all__ = [
     "prior",
     "prior_batch",
     "prior_from_transform",
+    "prior_with_support",
     "shift",
+    "shuffle_cloud_map",
+    "validate_heights",
 ]

@@ -175,22 +175,33 @@ def main() -> None:
             )
         )
 
-    # Row 2: Geometry prior | Shadow probability (uncalibrated model score)
-    col3, col4 = st.columns(2)
+    # Row 2: Geometry prior | Spatial support (source coverage) | Shadow score
+    col3, col4, col_sup = st.columns(3)
     with col3:
         st.pyplot(
             _plot_raster(
                 arrays["prior"],
-                "Geometry Candidate Prior (Height-Sweep Cloud Projection)",
+                "Geometry Candidate Prior",
                 extent=extent,
                 cmap="magma",
+            )
+        )
+    with col_sup:
+        sup = arrays.get("support", np.zeros_like(arrays["prior"]))
+        st.pyplot(
+            _plot_raster(
+                sup,
+                "In-Bounds Spatial Support (0 = Fallback)",
+                extent=extent,
+                cmap="cividis",
+                legend_note=f"Mean={result.context_coverage:.1%} | Zero={result.zero_support_fraction:.1%}",
             )
         )
     with col4:
         st.pyplot(
             _plot_raster(
                 arrays["shadow_prob"],
-                "Shadow Model Score (Uncalibrated Softmax)",
+                "Shadow Model Score (Uncalibrated)",
                 extent=extent,
                 cmap="plasma",
             )
@@ -230,12 +241,14 @@ def main() -> None:
 
     # Footer: Metrics & Export links (§8)
     st.divider()
-    m1, m2, m3, m4 = st.columns(4)
+    m1, m2, m3, m4, m5 = st.columns(5)
     ev = result.eval_metrics or {}
     m1.metric("Shadow IoU", f"{ev['shadow_iou']:.3f}" if "shadow_iou" in ev else "N/A")
-    m2.metric("Shadow Precision", f"{ev['shadow_precision']:.3f}" if "shadow_precision" in ev else "N/A")
-    m3.metric("Shadow Recall", f"{ev['shadow_recall']:.3f}" if "shadow_recall" in ev else "N/A")
-    m4.metric("Valid Pixels", f"{result.valid_pixels:,}")
+    m2.metric("Precision / Recall", f"{ev['shadow_precision']:.2f} / {ev['shadow_recall']:.2f}" if "shadow_precision" in ev else "N/A")
+    cwr = ev.get("clear_water_retention")
+    m3.metric("Clear-Water Retention", f"{cwr:.1%}" if cwr is not None else "N/A")
+    m4.metric("Context Support", f"{result.context_coverage:.1%}")
+    m5.metric("Valid Pixels", f"{result.valid_pixels:,}")
 
     exp1, exp2, exp3 = st.columns(3)
     with exp1:

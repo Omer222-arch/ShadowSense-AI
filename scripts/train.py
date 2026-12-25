@@ -26,6 +26,7 @@ from shadowsense.data.registry import (
     ExperimentRegistry,
     compute_dict_sha256,
     compute_file_sha256,
+    compute_manifest_digest,
     load_manifest,
     nested_train_groups,
 )
@@ -91,6 +92,7 @@ class PatchDataset(Dataset):
             valid_mask=s.valid_mask,
         )
         lbl = s.label if s.label is not None else np.full(s.image.shape[1:], IGNORE, dtype=np.uint8)
+        vm = s.valid_mask.copy()
 
         H, W = img.shape[1], img.shape[2]
         if self.crop_size is not None and (H > self.crop_size and W > self.crop_size):
@@ -103,12 +105,14 @@ class PatchDataset(Dataset):
                 c0 = (W - ch) // 2
             img = img[:, r0 : r0 + ch, c0 : c0 + ch]
             lbl = lbl[r0 : r0 + ch, c0 : c0 + ch]
+            vm = vm[r0 : r0 + ch, c0 : c0 + ch]
 
         # Note (§7.3): We intentionally avoid un-transformed flips/rotations on solar angles;
         # geometric projection runs in original raster orientation before any spatial transforms.
         return {
             "image": torch.from_numpy(img.copy()).float(),
             "label": torch.from_numpy(lbl.copy()).long(),
+            "valid_mask": torch.from_numpy(vm.copy()).bool(),
             "patch_id": s.patch_id,
             "roi_id": s.roi_id,
             "sun_azimuth": float("nan") if not s.sun_angle_valid or s.sun_azimuth is None else float(s.sun_azimuth),
@@ -116,20 +120,42 @@ class PatchDataset(Dataset):
         }
 
 
+def _cache_val_baseline_logits(
+    model: ShadowSenseModel,
+    loader: DataLoader,
+    device: torch.device,
+) -> list[torch.Tensor]:
+    model.eval()
+    cached: list[torch.Tensor] = []
+    with torch.no_grad():
+        for batch in loader:
+            cached.append(model.backbone(batch["image"].to(device)).cpu())
+    return cached
+
+
 def _evaluate_loader(
     model: ShadowSenseModel,
     loader: DataLoader,
     device: torch.device,
+    cached_baseline_logits: list[torch.Tensor] | None = None,
 ) -> dict[str, Any]:
     model.eval()
     acc = ConfusionAccumulator()
     with torch.no_grad():
-        for batch in loader:
+        for b_idx, batch in enumerate(loader):
             images = batch["image"].to(device)
             targets = batch["label"].numpy()
+            vm = batch["valid_mask"].numpy()
             az = [None if np.isnan(x) else float(x) for x in batch["sun_azimuth"].numpy()]
             zen = [None if np.isnan(x) else float(x) for x in batch["sun_zenith"].numpy()]
-            out = model(images, sun_azimuth=az, sun_zenith=zen)
+            pre_base = cached_baseline_logits[b_idx] if cached_baseline_logits is not None else None
+            out = model(
+                images,
+                sun_azimuth=az,
+                sun_zenith=zen,
+                valid_masks=vm,
+                precomputed_baseline_logits=pre_base,
+            )
             preds = torch.argmax(out["logits"], dim=1).cpu().numpy()
             for i in range(preds.shape[0]):
                 acc.update(preds[i], targets[i], roi_id=str(batch["roi_id"][i]))
@@ -250,10 +276,12 @@ def train_from_config(
     epochs_no_improve = 0
     history: list[dict[str, Any]] = []
 
+    cached_val_logits = _cache_val_baseline_logits(model, val_loader, device) if freeze_backbone else None
+
     if not trainable_params:
         # Deterministic zero-parameter evaluation variant (e.g., B3_hard_geometry on frozen B1)
         t0 = time.perf_counter()
-        val_metrics = _evaluate_loader(model, val_loader, device)
+        val_metrics = _evaluate_loader(model, val_loader, device, cached_baseline_logits=cached_val_logits)
         elapsed_s = time.perf_counter() - t0
         best_iou = float(val_metrics["shadow_iou"])
         best_epoch = 0
@@ -298,11 +326,12 @@ def train_from_config(
             for batch in train_loader:
                 images = batch["image"].to(device)
                 targets = batch["label"].to(device)
+                vm = batch["valid_mask"].numpy()
                 az = [None if np.isnan(x) else float(x) for x in batch["sun_azimuth"].numpy()]
                 zen = [None if np.isnan(x) else float(x) for x in batch["sun_zenith"].numpy()]
 
                 optimizer.zero_grad()
-                out = model(images, sun_azimuth=az, sun_zenith=zen)
+                out = model(images, sun_azimuth=az, sun_zenith=zen, valid_masks=vm)
                 loss = criterion(out["logits"], targets)
                 loss.backward()
                 optimizer.step()
@@ -310,7 +339,9 @@ def train_from_config(
                 total_loss += float(loss.item())
                 n_batches += 1
 
-            val_metrics = _evaluate_loader(model, val_loader, device)
+            val_metrics = _evaluate_loader(
+                model, val_loader, device, cached_baseline_logits=cached_val_logits
+            )
             val_iou = float(val_metrics["shadow_iou"])
             train_loss = total_loss / max(1, n_batches)
             elapsed_s = time.perf_counter() - t0
@@ -347,19 +378,22 @@ def train_from_config(
                 if epochs_no_improve >= patience:
                     break
 
+    manifest_digest = compute_manifest_digest(df)
+    summary_path = run_dir / "summary.json"
     summary = {
         "run_name": run_name,
         "variant": variant,
         "seed": seed,
         "label_fraction": fraction,
         "num_train_patches": len(train_ids),
+        "manifest_digest": manifest_digest,
         "best_epoch": best_epoch,
         "best_val_shadow_iou": best_iou,
         "val_metrics": best_val_metrics,
         "checkpoint_path": str(ckpt_path),
     }
     (run_dir / "history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
-    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     if db_path is not None and db_path.exists():
         reg = ExperimentRegistry(db_path)
@@ -368,6 +402,8 @@ def train_from_config(
             config_hash=compute_dict_sha256(cfg),
             model_hash=compute_file_sha256(ckpt_path),
             status="complete",
+            manifest_hash=manifest_digest,
+            artifact_uri=str(summary_path),
         )
 
     return summary

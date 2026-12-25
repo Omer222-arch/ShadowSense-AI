@@ -62,7 +62,12 @@ def evaluate_checkpoint(
             img_t = torch.from_numpy(norm_img).unsqueeze(0).to(device)
             az = [sample.sun_azimuth] if sample.sun_angle_valid else [None]
             zen = [sample.sun_zenith] if sample.sun_angle_valid else [None]
-            out = model(img_t, sun_azimuth=az, sun_zenith=zen)
+            out = model(
+                img_t,
+                sun_azimuth=az,
+                sun_zenith=zen,
+                valid_masks=sample.valid_mask[np.newaxis, :, :],
+            )
             pred = torch.argmax(out["logits"][0], dim=0).cpu().numpy().astype(np.uint8)
 
             water_mask = None

@@ -120,14 +120,29 @@ def test_split_integrity_and_sqlite_constraints(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="Acquisition leakage"):
         verify_split_integrity(df)
 
-    # Fix acquisition, test SQLite registry constraints
+    # Fix ROI, test acquisition leakage
+    df.loc[1, "roi_id"] = "roi_b"
+    df.loc[1, "acquisition_id"] = "acq_1"
+    with pytest.raises(ValueError, match="Acquisition leakage"):
+        verify_split_integrity(df)
+
+    # Fix acquisition, test cross-split sha256 content duplication
     df.loc[1, "acquisition_id"] = "acq_2"
+    with pytest.raises(ValueError, match="Duplicate raster content"):
+        verify_split_integrity(df)
+
+    # Give val distinct sha256 and test SQLite registry constraints
+    df.loc[1, "sha256"] = "c" * 64
     verify_split_integrity(df)
 
     reg = ExperimentRegistry(tmp_path / "reg.db")
     reg.sync_manifest(df)
     with pytest.raises(ValueError, match="Malformed sha256"):
         reg.register_patch("p3", "roi_a", "c.tif", "short_hash")
+    with pytest.raises(ValueError, match="Malformed config_hash"):
+        reg.record_run("r1", config_hash="", model_hash="a" * 64, status="complete")
+    with pytest.raises(ValueError, match="Malformed model_hash"):
+        reg.record_run("r1", config_hash="a" * 64, model_hash="bad", status="complete")
 
 
 def test_nested_train_groups_seed_determinism() -> None:

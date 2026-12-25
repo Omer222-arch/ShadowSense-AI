@@ -18,7 +18,9 @@ def test_phase_d_configs_valid() -> None:
         "configs/hard_geometry.yaml": "B3_hard_geometry",
         "configs/hybrid.yaml": "B4_soft_residual",
         "configs/zero_prior.yaml": "B5_zero_prior",
+        "configs/support_only.yaml": "B5_support_only",
         "configs/wrong_azimuth.yaml": "B6_wrong_azimuth",
+        "configs/shuffled_cloud.yaml": "B6_shuffled_cloud",
     }
     for rel, variant in expected.items():
         cfg = yaml.safe_load(Path(rel).read_text(encoding="utf-8"))

@@ -12,7 +12,9 @@ from shadowsense.geometry.projection import (
     prior,
     prior_batch,
     prior_from_transform,
+    prior_with_support,
     shift,
+    shuffle_cloud_map,
 )
 
 
@@ -96,3 +98,60 @@ def test_rotated_affine_transform_projection() -> None:
         cloud, az_deg=0.0, zen_deg=45.0, transform=tf, crs=CRS.from_epsg(32632), heights_m=[20.0]
     )
     assert out[8, 6] == pytest.approx(1.0)
+
+
+def test_357_shift_cases_against_reference() -> None:
+    rng = np.random.default_rng(7)
+    arr = rng.random((5, 7), dtype=np.float32)
+    H, W = arr.shape
+    for dr in range(-8, 9):
+        for dc in range(-10, 11):
+            expected = np.zeros_like(arr)
+            for r in range(H):
+                for c in range(W):
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < H and 0 <= nc < W:
+                        expected[nr, nc] = arr[r, c]
+            np.testing.assert_array_equal(shift(arr, dr, dc), expected)
+
+
+def test_streaming_prior_equals_stacked_max_and_tracks_support() -> None:
+    rng = np.random.default_rng(11)
+    cloud = rng.random((64, 64), dtype=np.float32)
+    heights = [500.0, 1000.0, 2000.0, 4000.0, 6000.0]
+    az, zen, px = 35.0, 50.0, 10.0
+
+    stacked = []
+    for h in heights:
+        dr, dc = compute_displacement_pixels(az, zen, h, pixel_m=px)
+        stacked.append(shift(cloud, dr, dc))
+    expected_max = np.maximum.reduce(stacked)
+
+    p_stream, sup = prior_with_support(cloud, az_deg=az, zen_deg=zen, pixel_m=px, heights_m=heights, combine="max")
+    np.testing.assert_allclose(p_stream, expected_max, atol=1e-6)
+    assert sup.shape == (64, 64)
+    assert float(sup.min()) >= 0.0 and float(sup.max()) <= 1.0
+    # Pixels near the sunlit corner lose support as height increases
+    assert float(sup[0, 63]) < 1.0
+
+
+def test_invalid_azimuth_negative_empty_heights_nonsquare_and_combine_modes() -> None:
+    cloud = np.ones((16, 16), dtype=np.float32)
+    with pytest.raises(ValueError, match="azimuth"):
+        prior(cloud, az_deg=450.0, zen_deg=30.0, pixel_m=10.0)
+    with pytest.raises(ValueError, match="heights_m"):
+        prior(cloud, az_deg=45.0, zen_deg=30.0, pixel_m=10.0, heights_m=[])
+    with pytest.raises(ValueError, match="cloud height"):
+        prior(cloud, az_deg=45.0, zen_deg=30.0, pixel_m=10.0, heights_m=[-1000.0])
+
+    # Non-square pixels: 20m row spacing, 10m col spacing
+    dr_ns, dc_ns = compute_displacement_pixels(az_deg=45.0, zen_deg=45.0, height_m=1000.0, pixel_m=(20.0, 10.0))
+    assert abs(dc_ns) > abs(dr_ns)
+
+    # Sparse vs dense grids & weighted/mean combine modes
+    p_mean = prior(cloud, az_deg=0.0, zen_deg=45.0, pixel_m=10.0, heights_m=[100.0, 200.0], combine="mean")
+    p_weighted = prior(cloud, az_deg=0.0, zen_deg=45.0, pixel_m=10.0, heights_m=[100.0, 200.0], combine="weighted")
+    assert p_mean.shape == p_weighted.shape == (16, 16)
+
+    shuf = shuffle_cloud_map(np.arange(16, dtype=np.float32).reshape(4, 4), seed=42)
+    assert float(shuf.sum()) == pytest.approx(float(np.arange(16).sum()))
