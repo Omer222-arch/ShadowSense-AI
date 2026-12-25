@@ -1,4 +1,4 @@
-"""Synthetic source-availability benchmark (Review p.7) and 256/509/2000 context study (Review p.9)."""
+"""Synthetic source-availability benchmark (Review p.7) and OOF 256/509/2000 context study (Review p.9)."""
 
 from __future__ import annotations
 
@@ -12,9 +12,12 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import torch
-import torch.nn.functional as F
 
-from shadowsense.data.loader import IGNORE, load_patch, normalize_bands, read_geotiff
+try:
+    from scripts.train import PatchDataset, seed_everything
+except ModuleNotFoundError:
+    from train import PatchDataset, seed_everything
+from shadowsense.data.loader import IGNORE, compute_channel_stats, load_patch, normalize_bands, read_geotiff
 from shadowsense.data.registry import load_manifest
 from shadowsense.evaluation.bootstrap import paired_roi_bootstrap
 from shadowsense.evaluation.metrics import ConfusionAccumulator
@@ -26,8 +29,9 @@ from shadowsense.geometry.projection import (
     shuffle_cloud_map,
 )
 from shadowsense.inference import load_model_from_checkpoint
-from shadowsense.models.fusion import ShadowFusion
-from shadowsense.models.losses import MaskedSegmentationLoss
+from shadowsense.models.fusion import ShadowFusion, ShadowSenseModel
+from shadowsense.models.losses import MaskedSegmentationLoss, compute_class_weights
+from shadowsense.models.unet import build_backbone
 
 
 def run_synthetic_source_availability() -> dict[str, Any]:
@@ -91,11 +95,84 @@ def run_synthetic_source_availability() -> dict[str, Any]:
     }
 
 
-def _center_crop(arr: np.ndarray, size: int) -> np.ndarray:
-    H, W = arr.shape[-2], arr.shape[-1]
-    r0 = (H - size) // 2
-    c0 = (W - size) // 2
+def _crop_around(arr: np.ndarray, cy: int, cx: int, size: int) -> np.ndarray:
+    half = size // 2
+    r0 = cy - half
+    c0 = cx - half
     return arr[..., r0 : r0 + size, c0 : c0 + size]
+
+
+def _build_oof_backbone_models(
+    train_df: pd.DataFrame,
+    base_cfg: dict[str, Any],
+    oof_folds: int,
+    seed: int,
+) -> dict[str, tuple[torch.nn.Module, np.ndarray, np.ndarray]]:
+    """Train K ROI-grouped out-of-fold B1 backbones so residual training never uses in-sample logits."""
+    rois = sorted(train_df["roi_id"].astype(str).unique().tolist())
+    rng = np.random.default_rng(seed)
+    perm_rois = list(rng.permutation(rois))
+    folds = [set(perm_rois[i::oof_folds]) for i in range(oof_folds)]
+
+    scale = float(base_cfg.get("radiometric_scale", 10000.0))
+    crop_size = int(base_cfg.get("crop_size", 256))
+    crops_per_patch = int(base_cfg.get("crops_per_patch", 4))
+    epochs = min(int(base_cfg.get("epochs", 12)), 12)
+    lr = float(base_cfg.get("lr", 5e-4))
+    dice_w = float(base_cfg.get("dice_weight", 0.5))
+    use_cw = bool(base_cfg.get("use_class_weights", True))
+
+    patch_to_model: dict[str, tuple[torch.nn.Module, np.ndarray, np.ndarray]] = {}
+    for f_idx, val_rois in enumerate(folds):
+        f_train_df = train_df[~train_df["roi_id"].astype(str).isin(val_rois)].reset_index(drop=True)
+        f_oof_df = train_df[train_df["roi_id"].astype(str).isin(val_rois)].reset_index(drop=True)
+        if f_train_df.empty or f_oof_df.empty:
+            continue
+
+        seed_everything(seed + f_idx + 1)
+        f_samples = [
+            load_patch(r.image_uri, r.label_uri, patch_id=str(r.patch_id), roi_id=str(r.roi_id))
+            for r in f_train_df.itertuples(index=False)
+        ]
+        mean, std = compute_channel_stats(f_samples, radiometric_scale=scale)
+        ds = PatchDataset(
+            f_train_df,
+            mean=mean,
+            std=std,
+            radiometric_scale=scale,
+            crop_size=crop_size,
+            augment=True,
+            seed=seed + f_idx + 1,
+            crops_per_patch=crops_per_patch,
+        )
+        loader = torch.utils.data.DataLoader(ds, batch_size=4, shuffle=True, num_workers=0)
+        backbone = build_backbone(
+            name=str(base_cfg.get("backbone", "unet")),
+            in_channels=6,
+            num_classes=4,
+            base_channels=int(base_cfg.get("base_channels", 32)),
+        )
+        cw = compute_class_weights([s.label for s in f_samples if s.label is not None]) if use_cw else None
+        criterion = MaskedSegmentationLoss(ignore_index=IGNORE, class_weights=cw, dice_weight=dice_w)
+        opt = torch.optim.AdamW(backbone.parameters(), lr=lr, weight_decay=1e-4)
+
+        print(f"[OOF fold {f_idx+1}/{oof_folds}] training on {len(f_train_df)} ROIs for {epochs} epochs...", flush=True)
+        backbone.train()
+        for ep in range(1, epochs + 1):
+            tot = 0.0
+            for batch in loader:
+                opt.zero_grad()
+                loss = criterion(backbone(batch["image"]), batch["label"])
+                loss.backward()
+                opt.step()
+                tot += float(loss.item())
+            if ep == 1 or ep == epochs:
+                print(f"  [OOF fold {f_idx+1}] epoch {ep}/{epochs} loss={tot/max(1,len(loader)):.4f}", flush=True)
+        backbone.eval()
+
+        for r in f_oof_df.itertuples(index=False):
+            patch_to_model[str(r.patch_id)] = (backbone, mean, std)
+    return patch_to_model
 
 
 def run_real_context_study(
@@ -103,23 +180,31 @@ def run_real_context_study(
     baseline_checkpoint: Path,
     target_size: int = 256,
     source_sizes: tuple[int, ...] = (256, 509, 2000),
-    epochs: int = 12,
+    epochs: int = 15,
     lr: float = 5e-4,
     seed: int = 42,
     eval_split: str = "val",
+    oof_folds: int = 3,
+    use_class_weights: bool = True,
+    dice_weight: float = 0.5,
+    multi_interior_train_tiles: bool = True,
 ) -> dict[str, Any]:
-    """Hold central 256x256 target & baseline B1 logits fixed while varying source context width."""
-    torch.manual_seed(seed)
-    np.random.seed(seed)
-
+    """Hold target & baseline B1 logits fixed while varying source context width (256, 509, 2000)."""
+    seed_everything(seed)
     df = load_manifest(manifest_path, verify=True)
     model, payload = load_model_from_checkpoint(baseline_checkpoint, device="cpu")
+    base_cfg = payload.get("config", {})
     norm_stats = payload.get("norm_stats", {})
-    mean = norm_stats.get("mean")
-    std = norm_stats.get("std")
+    mean = np.asarray(norm_stats.get("mean"), dtype=np.float32)
+    std = np.asarray(norm_stats.get("std"), dtype=np.float32)
     scale = float(norm_stats.get("radiometric_scale", 10000.0))
 
-    def _prepare_split(split_name: str) -> list[dict[str, Any]]:
+    train_df = df[df["split"] == "train"].reset_index(drop=True)
+    oof_models: dict[str, tuple[torch.nn.Module, np.ndarray, np.ndarray]] = {}
+    if oof_folds > 1 and train_df["roi_id"].nunique() >= oof_folds:
+        oof_models = _build_oof_backbone_models(train_df, base_cfg=base_cfg, oof_folds=oof_folds, seed=seed)
+
+    def _prepare_split(split_name: str, is_train: bool) -> list[dict[str, Any]]:
         sub = df[df["split"] == split_name].reset_index(drop=True)
         items: list[dict[str, Any]] = []
         with torch.no_grad():
@@ -135,11 +220,17 @@ def run_real_context_study(
                 )
                 if sample.label is None:
                     continue
+
+                if is_train and sample.patch_id in oof_models:
+                    b_net, b_mean, b_std = oof_models[sample.patch_id]
+                else:
+                    b_net, b_mean, b_std = model.backbone, mean, std
+
                 norm_img = normalize_bands(
-                    sample.image, mean=mean, std=std, radiometric_scale=scale, valid_mask=sample.valid_mask
+                    sample.image, mean=b_mean, std=b_std, radiometric_scale=scale, valid_mask=sample.valid_mask
                 )
                 img_t = torch.from_numpy(norm_img).unsqueeze(0)
-                logits_full = model.backbone(img_t)[0]  # (4, H, W)
+                logits_full = b_net(img_t)[0]  # (4, H, W)
                 probs_full = torch.softmax(logits_full, dim=0)
                 cloud_full = (probs_full[1] + probs_full[2]).numpy().astype(np.float32)
 
@@ -148,75 +239,117 @@ def run_real_context_study(
                     w_arr, _ = read_geotiff(row.water_mask_uri)
                     water_full = w_arr[0] == 1
 
-                # Fixed central target tensors (identical across all source_sizes)
-                tgt_logits = _center_crop(logits_full.numpy(), target_size)
-                tgt_nir = _center_crop(norm_img[3:4], target_size)
-                tgt_label = _center_crop(sample.label, target_size)
-                tgt_water = _center_crop(water_full, target_size) if water_full is not None else None
+                H, W = sample.label.shape
+                if is_train and multi_interior_train_tiles and H >= 2000 and W >= 2000:
+                    centers = [(1000, 1000), (620, 620), (620, 1380), (1380, 620), (1380, 1380)]
+                else:
+                    centers = [(H // 2, W // 2)]
 
-                # Compute priors/supports over each source window, then center-crop to target_size
-                priors_by_ctx: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
-                for ctx in source_sizes:
-                    if sample.sun_angle_valid and sample.sun_azimuth is not None and sample.sun_zenith is not None:
-                        c_src = _center_crop(cloud_full, ctx)
-                        vm_src = _center_crop(sample.valid_mask, ctx)
-                        p_ctx, s_ctx = prior_with_support(
-                            c_src,
-                            az_deg=sample.sun_azimuth,
-                            zen_deg=sample.sun_zenith,
-                            pixel_m=model.pixel_m,
-                            heights_m=model.heights_m,
-                            valid_mask=vm_src,
-                        )
-                        p_wrong, _ = prior_with_support(
-                            c_src,
-                            az_deg=(sample.sun_azimuth + 180.0) % 360.0,
-                            zen_deg=sample.sun_zenith,
-                            pixel_m=model.pixel_m,
-                            heights_m=model.heights_m,
-                            valid_mask=vm_src,
-                        )
-                        p_shuf, _ = prior_with_support(
-                            shuffle_cloud_map(c_src, seed=seed),
-                            az_deg=sample.sun_azimuth,
-                            zen_deg=sample.sun_zenith,
-                            pixel_m=model.pixel_m,
-                            heights_m=model.heights_m,
-                            valid_mask=vm_src,
-                        )
-                        p_tgt = _center_crop(p_ctx, target_size)
-                        s_tgt = _center_crop(s_ctx, target_size)
-                        pw_tgt = _center_crop(p_wrong, target_size)
-                        ps_tgt = _center_crop(p_shuf, target_size)
-                        avail = np.ones((1, target_size, target_size), dtype=np.float32)
-                    else:
-                        z = np.zeros((target_size, target_size), dtype=np.float32)
-                        p_tgt = s_tgt = pw_tgt = ps_tgt = z
-                        avail = np.zeros((1, target_size, target_size), dtype=np.float32)
-
-                    priors_by_ctx[ctx] = (
-                        p_tgt[np.newaxis, ...],
-                        s_tgt[np.newaxis, ...],
-                        pw_tgt[np.newaxis, ...],
-                        ps_tgt[np.newaxis, ...],
-                        avail,
+                # Compute priors once over full scene for the largest context, and per-tile for cropped contexts
+                full_prior_2k = None
+                if sample.sun_angle_valid and sample.sun_azimuth is not None and sample.sun_zenith is not None and 2000 in source_sizes and H >= 2000:
+                    p2k, s2k = prior_with_support(
+                        cloud_full,
+                        az_deg=sample.sun_azimuth,
+                        zen_deg=sample.sun_zenith,
+                        pixel_m=model.pixel_m,
+                        heights_m=model.heights_m,
+                        valid_mask=sample.valid_mask,
                     )
+                    pw2k, _ = prior_with_support(
+                        cloud_full,
+                        az_deg=(sample.sun_azimuth + 180.0) % 360.0,
+                        zen_deg=sample.sun_zenith,
+                        pixel_m=model.pixel_m,
+                        heights_m=model.heights_m,
+                        valid_mask=sample.valid_mask,
+                    )
+                    ps2k, _ = prior_with_support(
+                        shuffle_cloud_map(cloud_full, seed=seed),
+                        az_deg=sample.sun_azimuth,
+                        zen_deg=sample.sun_zenith,
+                        pixel_m=model.pixel_m,
+                        heights_m=model.heights_m,
+                        valid_mask=sample.valid_mask,
+                    )
+                    full_prior_2k = (p2k, s2k, pw2k, ps2k)
 
-                items.append(
-                    {
-                        "patch_id": sample.patch_id,
-                        "roi_id": sample.roi_id,
-                        "logits": torch.from_numpy(tgt_logits).unsqueeze(0),
-                        "nir": torch.from_numpy(tgt_nir).unsqueeze(0),
-                        "label": tgt_label,
-                        "water": tgt_water,
-                        "ctx": priors_by_ctx,
-                    }
-                )
+                for cy, cx in centers:
+                    tgt_logits = _crop_around(logits_full.numpy(), cy, cx, target_size)
+                    tgt_nir = _crop_around(norm_img[3:4], cy, cx, target_size)
+                    tgt_label = _crop_around(sample.label, cy, cx, target_size)
+                    tgt_water = _crop_around(water_full, cy, cx, target_size) if water_full is not None else None
+
+                    priors_by_ctx: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+                    for ctx in source_sizes:
+                        if sample.sun_angle_valid and sample.sun_azimuth is not None and sample.sun_zenith is not None:
+                            if ctx == 2000 and full_prior_2k is not None:
+                                p_ctx, s_ctx, pw_ctx, ps_ctx = full_prior_2k
+                                p_tgt = _crop_around(p_ctx, cy, cx, target_size)
+                                s_tgt = _crop_around(s_ctx, cy, cx, target_size)
+                                pw_tgt = _crop_around(pw_ctx, cy, cx, target_size)
+                                ps_tgt = _crop_around(ps_ctx, cy, cx, target_size)
+                            else:
+                                c_src = _crop_around(cloud_full, cy, cx, ctx)
+                                vm_src = _crop_around(sample.valid_mask, cy, cx, ctx)
+                                p_ctx, s_ctx = prior_with_support(
+                                    c_src,
+                                    az_deg=sample.sun_azimuth,
+                                    zen_deg=sample.sun_zenith,
+                                    pixel_m=model.pixel_m,
+                                    heights_m=model.heights_m,
+                                    valid_mask=vm_src,
+                                )
+                                pw_ctx, _ = prior_with_support(
+                                    c_src,
+                                    az_deg=(sample.sun_azimuth + 180.0) % 360.0,
+                                    zen_deg=sample.sun_zenith,
+                                    pixel_m=model.pixel_m,
+                                    heights_m=model.heights_m,
+                                    valid_mask=vm_src,
+                                )
+                                ps_ctx, _ = prior_with_support(
+                                    shuffle_cloud_map(c_src, seed=seed),
+                                    az_deg=sample.sun_azimuth,
+                                    zen_deg=sample.sun_zenith,
+                                    pixel_m=model.pixel_m,
+                                    heights_m=model.heights_m,
+                                    valid_mask=vm_src,
+                                )
+                                half_c = ctx // 2
+                                p_tgt = _crop_around(p_ctx, half_c, half_c, target_size)
+                                s_tgt = _crop_around(s_ctx, half_c, half_c, target_size)
+                                pw_tgt = _crop_around(pw_ctx, half_c, half_c, target_size)
+                                ps_tgt = _crop_around(ps_ctx, half_c, half_c, target_size)
+                            avail = np.ones((1, target_size, target_size), dtype=np.float32)
+                        else:
+                            z = np.zeros((target_size, target_size), dtype=np.float32)
+                            p_tgt = s_tgt = pw_tgt = ps_tgt = z
+                            avail = np.zeros((1, target_size, target_size), dtype=np.float32)
+
+                        priors_by_ctx[ctx] = (
+                            p_tgt[np.newaxis, ...].copy(),
+                            s_tgt[np.newaxis, ...].copy(),
+                            pw_tgt[np.newaxis, ...].copy(),
+                            ps_tgt[np.newaxis, ...].copy(),
+                            avail,
+                        )
+
+                    items.append(
+                        {
+                            "patch_id": sample.patch_id,
+                            "roi_id": sample.roi_id,
+                            "logits": torch.from_numpy(tgt_logits.copy()).unsqueeze(0),
+                            "nir": torch.from_numpy(tgt_nir.copy()).unsqueeze(0),
+                            "label": tgt_label.copy(),
+                            "water": tgt_water.copy() if tgt_water is not None else None,
+                            "ctx": priors_by_ctx,
+                        }
+                    )
         return items
 
-    train_items = _prepare_split("train")
-    eval_items = _prepare_split(eval_split)
+    train_items = _prepare_split("train", is_train=True)
+    eval_items = _prepare_split(eval_split, is_train=False)
 
     # Evaluate fixed B1 baseline on central target
     b1_acc = ConfusionAccumulator()
@@ -225,13 +358,16 @@ def run_real_context_study(
         b1_acc.update(pred, it["label"], roi_id=it["roi_id"], water_mask=it["water"])
     results: list[dict[str, Any]] = [{"arm": "B1_unet", "source_size": target_size, **b1_acc.compute()}]
 
-    criterion = MaskedSegmentationLoss(ignore_index=IGNORE)
+    cw = compute_class_weights([it["label"] for it in train_items]) if use_class_weights else None
+    criterion = MaskedSegmentationLoss(ignore_index=IGNORE, class_weights=cw, dice_weight=dice_weight)
 
     def _fit_and_eval_fusion(arm_name: str, ctx_size: int, mode: str) -> tuple[dict[str, Any], ConfusionAccumulator]:
+        seed_everything(seed)
         fusion = ShadowFusion()
         opt = torch.optim.AdamW(fusion.parameters(), lr=lr, weight_decay=1e-4)
         best_iou = -1.0
         best_state = {k: v.clone() for k, v in fusion.state_dict().items()}
+        rng_ep = np.random.default_rng(seed)
 
         def _inputs(it: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
             p, s, pw, ps, av = it["ctx"][ctx_size]
@@ -251,7 +387,9 @@ def run_real_context_study(
 
         for _ in range(epochs):
             fusion.train()
-            for it in train_items:
+            order = rng_ep.permutation(len(train_items))
+            for idx in order:
+                it = train_items[int(idx)]
                 p_t, s_t, av_t = _inputs(it)
                 opt.zero_grad()
                 out = fusion(it["logits"], p_t.unsqueeze(0), it["nir"], av_t.unsqueeze(0), support=s_t.unsqueeze(0))
@@ -293,7 +431,6 @@ def run_real_context_study(
 
     accs: dict[tuple[str, int], ConfusionAccumulator] = {}
     for ctx in source_sizes:
-        # B3 hard filter
         b3_acc = ConfusionAccumulator()
         for it in eval_items:
             p, s, _, _, av = it["ctx"][ctx]
@@ -333,8 +470,11 @@ def run_real_context_study(
         paired_b4_vs_b5.append({"source_size": ctx, "vs_support_only": diff_sup, "vs_zero_prior": diff_zero})
 
     return {
-        "n_train_scenes": len(train_items),
+        "n_train_targets": len(train_items),
         "n_eval_scenes": len(eval_items),
+        "oof_folds": oof_folds if oof_models else 0,
+        "use_class_weights": use_class_weights,
+        "dice_weight": dice_weight,
         "eval_split": eval_split,
         "target_size": target_size,
         "results": results,
@@ -343,10 +483,14 @@ def run_real_context_study(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run Review p.7 synthetic and p.9 context experiments.")
+    parser = argparse.ArgumentParser(description="Run Review p.7 synthetic and p.9 OOF context experiments.")
     parser.add_argument("--manifest", type=Path, default=None, help="Optional 2000px CloudSEN12+ manifest.")
     parser.add_argument("--baseline-checkpoint", type=Path, default=None)
     parser.add_argument("--eval-split", type=str, default="val", choices=["val", "test"])
+    parser.add_argument("--oof-folds", type=int, default=3)
+    parser.add_argument("--epochs", type=int, default=15)
+    parser.add_argument("--no-class-weights", action="store_true")
+    parser.add_argument("--dice-weight", type=float, default=0.5)
     parser.add_argument("--output", type=Path, default=Path("artifacts/cloudsen12_eval/context_study.json"))
     args = parser.parse_args()
 
@@ -356,6 +500,10 @@ def main() -> None:
             manifest_path=args.manifest,
             baseline_checkpoint=args.baseline_checkpoint,
             eval_split=args.eval_split,
+            oof_folds=args.oof_folds,
+            epochs=args.epochs,
+            use_class_weights=not args.no_class_weights,
+            dice_weight=args.dice_weight,
         )
 
     args.output.parent.mkdir(parents=True, exist_ok=True)

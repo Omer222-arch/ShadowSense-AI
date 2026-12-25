@@ -16,7 +16,7 @@
 | **Local Service & UI (`api/`, `dashboard/`)** | Complete (Prototype) | 100% | FastAPI §6 endpoints (returning shape, transform, product, context coverage, checksum) and Streamlit §8 inspection dashboard (with `support` & `clear_water_retention`). |
 | **Synthetic Smoke Pipeline (`artifacts/`)** | Complete | 100% | 16 synthetic 128×128 patches (`data_cache/smoke`), `B1` & `B4` smoke checkpoints, `registry.db`, and GeoTIFF exports generated. |
 | **Real Dataset Ingestion (CloudSEN12+)** | **Complete (509 & 2000 Subsets)** | 100% | **250 `509×509` patches** (50 ROIs, `494.46 MB`) in `manifests/cloudsen12_l2a_manifest.parquet` + **26 `2,000×2,000` scenes** (`104M` px, 26 ROIs) in `manifests/cloudsen12_l2a_2000_manifest.parquet`. |
-| **Experiment Matrix (`E01`–`E09` & Context)** | **In Progress (Seed 42 Val)** | 55% | Support-aware seed-42 `509×509` runs (`B1`, `B3`, `B4`, `B5`, `B5_support`, `B6`, `B6_shuffled`), synthetic + real `256/509/2000` context study, `lc10` water retention (`E05`), and streaming CPU profile (`E09`) complete. |
+| **Experiment Matrix (`E01`–`E09` & Context)** | **In Progress (Val Complete for Seed 42)** | 70% | Seed-42 `509×509` runs + `E05`/`E06`/`E09` + dedicated `2,000×2,000` weighted+Dice `B1` + 3-fold OOF `256/509/2,000` context study complete. Multi-seed & locked `test` eval pending. |
 | **Publication & Demo Package** | Partial | 30% | `README.md`, `CITATION.cff`, `research/literature_matrix.md`, `research/experiment_matrix.md` exist; real results & paper pending. |
 
 ---
@@ -53,9 +53,11 @@
 - [x] **E03 (`B3`, `B4`, `B5`, `B5_support_only` seed 42 val)**: Completed support-aware `25%` validation runs (`B3_hard_geometry=0.2681`, `B4_soft_residual=0.2677`, `B5_support_only=0.2677`, `B5_zero_prior=0.2672`). *Key result:* Adding `support > 0` gating lifted `B3` from `0.2291 → 0.2681` (`recall 0.3729 → 0.4628`).
 - [ ] **E04 (Label Curves)**: Add `10%` and `50%` budgets and run across `>= 3` seeds (only `25%` and `100%` at `seed=42` run so far).
 - [x] **E05 (Water / Dark Surfaces, seed 42 val)**: Evaluated `water_fp_rate` and `clear_water_retention` across `1,062,350` `lc10` water pixels (`B1_25%`: `60.40%` FP / `39.60%` retention; `B1_100%`: `59.14%` FP / `40.86%` retention; `B4_25%`: `60.37%` FP / `39.63%` retention) in `artifacts/cloudsen12_eval/val_summary.json`.
-- [ ] **E06 (Height Sensitivity)**: Sweep `heights_m` bounds and `max` vs `weighted` aggregation on validation.
-- [x] **E07 (`B6_wrong_azimuth` & `B6_shuffled_cloud` seed 42 val)**: Completed `B6_wrong_azimuth` (`0.2676`) and `B6_shuffled_cloud` (`0.2677`).
-- [x] **E08 / Context Window Study (Review p.7 & p.9)**: Reproduced Review p.7 synthetic support table (`30°/45°/60°`: `51.86%→100%`, `28.61%→100%`, `15.21%→68.99%`) and ran `256/509/2,000` context study on 8 `2,000×2,000` val scenes (`mean_support`: `14.42% → 35.14% → 83.93%` in `artifacts/cloudsen12_eval/context_study_2000.json`). *Finding:* `509`-trained `B1` transferred poorly to `2,000` landscapes (`0.0167` IoU), confirming we should train a dedicated `2,000`-collection `B1` baseline (or OOF predictions) for the final context experiment.
+- [x] **E06 (Height Sensitivity)**: Ran 7 validation sweeps in [eval_height_sensitivity.py](scripts/eval_height_sensitivity.py) (`artifacts/cloudsen12_eval/e06_height_sensitivity.json`): `mean_support` varies from `0.145` (`0.5–12 km`) to `0.389` (`0.5–4 km`) while `val_shadow_iou` stays tightly stable (`0.26766–0.26777` across `max`/`mean`/`weighted` and sparse/dense grids).
+- [x] **E07 (`B6_wrong_azimuth` & `B6_shuffled_cloud` seed 42 val)**: Completed on `509×509` (`0.2676`, `0.2677`) and inside the `2,000×2,000` OOF context study.
+- [x] **E08 / OOF Context Window Study (Review p.7 & p.9)**:
+  - Trained dedicated `2,000×2,000` `B1_unet` weighted+Dice baseline ([baseline_2000_weighted.yaml](configs/baseline_2000_weighted.yaml)): `best_epoch=7`, `val_shadow_iou=0.3042`, `shadow_dice=0.4664`, `accuracy=0.7303` across `32M` val pixels.
+  - Ran 3-fold OOF `256/509/2,000` study ([context_study_2000_oof.json](artifacts/cloudsen12_eval/context_study_2000_oof.json)) on fixed central `256×256` val targets (`8` scenes, `60` OOF train targets): `B1`=`0.6788` (`clear_water_retention=88.72%`), `B5_zero_prior`=`0.7472` (`98.70%`), `B4`=`0.7276` (`256px`) → `0.7873` (`509px`, `99.86%` water retention) → `0.7831` (`2,000px`, `99.57%` water retention). However, `B5_support_only` (`0.7945` at `509px`, `0.7804` at `2,000px`) and `B6_wrong_azimuth` (`0.7890` at `2,000px`) match `B4` within bootstrap uncertainty (`p=0.736`), showing gains over `B5_zero_prior` come primarily from spatial `support` / boundary context rather than directional cloud alignment alone.
 - [x] **E09 (CPU Profiling)**: Profiled streaming `509×509` CPU inference in `artifacts/cloudsen12_eval/cpu_profile.json` (`B1`: `323.1 ms/patch`, `1.93M` params; `B4`: `349.0 ms/patch` [+8.0%], `1.93M` params, `11.87 MB` peak Python alloc — down from `37.57 MB` before streaming).
 - [ ] **External Baselines (`B0` / CloudS2Mask)**: Optional comparison against Sen2Cor (`cloudmask_sen2cor` in `cloudsen12-extra`) / Fmask 5 / CloudS2Mask on matching ROIs.
 - [ ] **Locked Test Evaluation**: Freeze hyperparameters & thresholds on validation, then run `scripts/evaluate.py --split test` once.
@@ -70,12 +72,12 @@
 
 ## 3. Recommended Next Tasks (Pick One)
 
-1. **Best Immediate Task — Dedicated `2,000×2,000` `B1` + OOF Residual Training (`Review p.9–10`):**  
-   Train `B1_unet` directly on a larger `2,000×2,000` CloudSEN12+ subset (with class-weighted CE + Dice and `256`/`512` crops) and generate out-of-fold (OOF) baseline predictions on training ROIs before re-running `scripts/context_experiment.py` across `256 / 509 / 2,000` source contexts.
-2. **Multi-Seed Label Curve (`E04`, 3 Seeds):**  
-   Run `scripts/run_phase_d.py --seeds 42 43 44 --fractions 0.10 0.25 0.50 1.0 --variants B1 B3 B4 B5 B5_support B6 B6_shuffled` once the training loss/OOF setup is tuned on validation.
-3. **Height & Aggregation Sensitivity (`E06`) + Locked Test Evaluation:**  
-   Compare sparse vs dense height grids and `max` vs `weighted` aggregation on validation, verify `E02` SSL gate status, then open the locked `test` split once.
+1. **Best Immediate Task — Multi-Seed `509×509` & `2,000×2,000` Curves (`E04`, `>= 3` Seeds):**  
+   Run `scripts/run_phase_d.py --seeds 42 43 44 --fractions 0.10 0.25 0.50 1.0` (with weighted+Dice configs) and multi-seed OOF `context_experiment.py` to test whether scaling `2,000×2,000` ROIs (e.g., 40+ scenes) separates `B4` from `B5_support_only` and `B6_wrong_azimuth`.
+2. **External Baselines (`B0` Sen2Cor / CloudS2Mask) & `E02` SSL Gate Decision:**  
+   Compare `cloudmask_sen2cor` / `cloudmask_unetmobv2_v2` from `tacofoundation:cloudsen12-extra` on matching ROIs and record `E02` SSL deferral or compatible 6-band SSL weights.
+3. **Locked Test Evaluation & Manuscript (`Phase E`):**  
+   Freeze hyperparameters & thresholds on validation, run `scripts/evaluate.py --split test` and `context_experiment.py --eval-split test` once, then update `README.md` with final tables and draft the workshop paper.
 
 ---
 

@@ -1,0 +1,17 @@
+# Dedicated 2,000x2,000 CloudSEN12+ B1 baseline with class-weighted CE + Dice
+experiment_name: baseline_2k_weighted_b1
+variant: B1_unet
+backbone: unet
+base_channels: 32
+pixel_m: 10.0
+radiometric_scale: 10000.0
+crop_size: 256
+crops_per_patch: 8
+batch_size: 4
+epochs: 20
+patience: 6
+lr: 5.0e-4
+weight_decay: 1.0e-4
+dice_weight: 0.5
+use_class_weights: true
+num_workers: 0

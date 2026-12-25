@@ -58,6 +58,7 @@ class PatchDataset(Dataset):
         crop_size: int | None = None,
         augment: bool = False,
         seed: int = 42,
+        crops_per_patch: int = 1,
     ) -> None:
         self.samples: list[PatchSample] = []
         for row in df.itertuples(index=False):
@@ -77,13 +78,14 @@ class PatchDataset(Dataset):
         self.radiometric_scale = float(radiometric_scale)
         self.crop_size = crop_size
         self.augment = augment
+        self.crops_per_patch = max(1, int(crops_per_patch))
         self.rng = np.random.default_rng(seed)
 
     def __len__(self) -> int:
-        return len(self.samples)
+        return len(self.samples) * self.crops_per_patch
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
-        s = self.samples[idx]
+        s = self.samples[idx // self.crops_per_patch]
         img = normalize_bands(
             s.image,
             mean=self.mean,
@@ -206,8 +208,16 @@ def train_from_config(
         mean, std = compute_channel_stats(train_samples, radiometric_scale=scale)
 
     crop_size = cfg.get("crop_size", 256)
+    crops_per_patch = int(cfg.get("crops_per_patch", 1))
     train_ds = PatchDataset(
-        train_df, mean=mean, std=std, radiometric_scale=scale, crop_size=crop_size, augment=True, seed=seed
+        train_df,
+        mean=mean,
+        std=std,
+        radiometric_scale=scale,
+        crop_size=crop_size,
+        augment=True,
+        seed=seed,
+        crops_per_patch=crops_per_patch,
     )
     val_ds = PatchDataset(
         val_df, mean=mean, std=std, radiometric_scale=scale, crop_size=None, augment=False, seed=seed
