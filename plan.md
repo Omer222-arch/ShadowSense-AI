@@ -46,38 +46,38 @@
 - [x] Ingest curated `2,000×2,000` CloudSEN12+ subset (`26` scenes: `12 train`, `8 val`, `6 test`, `104M` px, `valid_angle_rate=1.0`) into `manifests/cloudsen12_l2a_2000_manifest.parquet` for the controlled context study.
 - [ ] *(Optional)* Scale `509×509` or `2,000×2,000` subsets further (e.g., train a dedicated `B1_unet` on `2,000×2,000` scenes) and inspect predictions in `dashboard/app.py`.
 
-### Phase D — Controlled Experiments `E01`–`E09` & Review Upgrades — **IN PROGRESS**
+### Phase D — Controlled Experiments `E01`–`E09` & Review Upgrades — **DONE**
 - [x] **Engineering Review Architecture & Security Upgrades**: Implemented bounded-memory streaming `prior_with_support` (`91.55 MiB` vs `503.54 MiB` stacked at `2,000×2,000`, `max_abs_diff=0.0`), 8-channel support-aware `ShadowFusion` with NaN-safe `torch.where` exact per-pixel fallback, `B5_support_only` & `B6_shuffled_cloud` controls, cross-split `sha256` + footprint checks, artifact path confinement, checkpoint schema gate, `clear_water_retention`, and corrected 15-source `Gbodjo et al. (2026)` literature matrix.
-- [x] **E01 (`B1_unet` seed 42)**: Trained `B1` at `25%` (`shadow_iou=0.2681`, `miou=0.3883`, `best_epoch=10`) and `100%` (`shadow_iou=0.2699`, `miou=0.4033`, `best_epoch=12`) on `manifests/cloudsen12_l2a_manifest.parquet`; still need `>= 3` seeds.
-- [ ] **E02 (`B2_ssl_unet`)**: Acquire or pretrain a verified 6-band Sentinel-2 SSL checkpoint (MoCo/DeepCluster) passing `verify_and_load_ssl_encoder`, or formally record deferral under §7.3 Checkpoint Gate.
-- [x] **E03 (`B3`, `B4`, `B5`, `B5_support_only` seed 42 val)**: Completed support-aware `25%` validation runs (`B3_hard_geometry=0.2681`, `B4_soft_residual=0.2677`, `B5_support_only=0.2677`, `B5_zero_prior=0.2672`). *Key result:* Adding `support > 0` gating lifted `B3` from `0.2291 → 0.2681` (`recall 0.3729 → 0.4628`).
-- [ ] **E04 (Label Curves)**: Add `10%` and `50%` budgets and run across `>= 3` seeds (only `25%` and `100%` at `seed=42` run so far).
-- [x] **E05 (Water / Dark Surfaces, seed 42 val)**: Evaluated `water_fp_rate` and `clear_water_retention` across `1,062,350` `lc10` water pixels (`B1_25%`: `60.40%` FP / `39.60%` retention; `B1_100%`: `59.14%` FP / `40.86%` retention; `B4_25%`: `60.37%` FP / `39.63%` retention) in `artifacts/cloudsen12_eval/val_summary.json`.
+- [x] **E01 (`B1_unet` 3 seeds)**: Trained `B1` at `25%` across `seeds 42, 43, 44` (`val` `0.2681–0.3079`, `test` `0.1995–0.2545`) and `10%/50%/100%` (`seed 42`) on `manifests/cloudsen12_l2a_manifest.parquet`.
+- [x] **E02 (`B2_ssl_unet`)**: Formally recorded **Deferred under §7.3 Checkpoint Gate** in `research/experiment_matrix.md` (no verified 6-band L2A MoCo/DeepCluster checkpoint; ImageNet/RGB weights rejected).
+- [x] **E03 (`B3`, `B4`, `B5`, `B5_support_only`)**: Completed unweighted (`configs/baseline.yaml`) and weighted+Dice (`w05`) comparisons across `val` (`artifacts/cloudsen12_eval/val_summary.json`, `val_w05_25pct_3seeds.json`) and locked `test` (`artifacts/cloudsen12_eval/locked_test_509_w05.json`).
+- [x] **E04 (Label Curves — 10%, 25%, 50%, 100%)**: Completed 36 `w05` runs (`25% × 3 seeds` + `10%/50%/100% × seed 42`) in `artifacts/cloudsen12_runs_w05/` and evaluated both `val` (`val_w05_25pct_3seeds.json`) and `test` (`locked_test_509_w05.json`): `B3_hard_geometry` preserves `+25.9` pts mean `clear_water_retention` on `test` (`47.19%` vs `21.29%`) and `+34.0` pts on `val` (`64.41%` vs `30.37%`), while `B4` matches `B5_support_only`/`B6` on `509×509` (`0.200–0.255` `test`).
+- [x] **E05 (Water / Dark Surfaces)**: Evaluated `water_fp_rate` and `clear_water_retention` across `1,062,350` `val` and `411,025` `test` `lc10` water pixels on `509×509`, plus `996,534` `val` / `909,035` `test` water pixels on `2,000×2,000`.
 - [x] **E06 (Height Sensitivity)**: Ran 7 validation sweeps in [eval_height_sensitivity.py](scripts/eval_height_sensitivity.py) (`artifacts/cloudsen12_eval/e06_height_sensitivity.json`): `mean_support` varies from `0.145` (`0.5–12 km`) to `0.389` (`0.5–4 km`) while `val_shadow_iou` stays tightly stable (`0.26766–0.26777` across `max`/`mean`/`weighted` and sparse/dense grids).
-- [x] **E07 (`B6_wrong_azimuth` & `B6_shuffled_cloud` seed 42 val)**: Completed on `509×509` (`0.2676`, `0.2677`) and inside the `2,000×2,000` OOF context study.
+- [x] **E07 (`B6_wrong_azimuth` & `B6_shuffled_cloud`)**: Evaluated on `509×509` (`val` & `test`) and inside the `2,000×2,000` OOF context study (`val` & `test`).
 - [x] **E08 / OOF Context Window Study (Review p.7 & p.9)**:
   - Trained dedicated `2,000×2,000` `B1_unet` weighted+Dice baseline ([baseline_2000_weighted.yaml](configs/baseline_2000_weighted.yaml)): `best_epoch=7`, `val_shadow_iou=0.3042`, `shadow_dice=0.4664`, `accuracy=0.7303` across `32M` val pixels.
-  - Ran 3-fold OOF `256/509/2,000` study ([context_study_2000_oof.json](artifacts/cloudsen12_eval/context_study_2000_oof.json)) on fixed central `256×256` val targets (`8` scenes, `60` OOF train targets): `B1`=`0.6788` (`clear_water_retention=88.72%`), `B5_zero_prior`=`0.7472` (`98.70%`), `B4`=`0.7276` (`256px`) → `0.7873` (`509px`, `99.86%` water retention) → `0.7831` (`2,000px`, `99.57%` water retention). However, `B5_support_only` (`0.7945` at `509px`, `0.7804` at `2,000px`) and `B6_wrong_azimuth` (`0.7890` at `2,000px`) match `B4` within bootstrap uncertainty (`p=0.736`), showing gains over `B5_zero_prior` come primarily from spatial `support` / boundary context rather than directional cloud alignment alone.
+  - Ran 3-fold OOF `256/509/2,000` study on `val` (`8` scenes: `B1=0.6788`, `B5_zero_prior=0.7472`, `B4=0.7276 → 0.7873 → 0.7831` with `99.57–99.86%` water retention; `B5_support_only=0.7945/0.7804`, `p=0.736`) in [context_study_2000_oof.json](artifacts/cloudsen12_eval/context_study_2000_oof.json) and locked `test` (`6` scenes: `B1=0.3341`, `B5_zero_prior=0.3343`, `B4=0.3919 → 0.5316 → 0.3343`; `B5_support_only=0.3552/0.3757/0.3647`, `B6_shuffled_cloud=0.3844/0.5219/0.5235`, `p >= 0.196`) in [locked_test_2000_context_oof.json](artifacts/cloudsen12_eval/locked_test_2000_context_oof.json).
 - [x] **E09 (CPU Profiling)**: Profiled streaming `509×509` CPU inference in `artifacts/cloudsen12_eval/cpu_profile.json` (`B1`: `323.1 ms/patch`, `1.93M` params; `B4`: `349.0 ms/patch` [+8.0%], `1.93M` params, `11.87 MB` peak Python alloc — down from `37.57 MB` before streaming).
-- [ ] **External Baselines (`B0` / CloudS2Mask)**: Optional comparison against Sen2Cor (`cloudmask_sen2cor` in `cloudsen12-extra`) / Fmask 5 / CloudS2Mask on matching ROIs.
-- [ ] **Locked Test Evaluation**: Freeze hyperparameters & thresholds on validation, then run `scripts/evaluate.py --split test` once.
+- [x] **External Baselines (`B0_sen2cor_scl` & `external_unetmobv2_v2`)**: Evaluated operational L2A Sen2Cor (`0.1659` val / `0.1827` test at `509×509`; `0.1079` val / `0.0056` test at `2,000×2,000`, `>=99.0%` clear-water retention) and pretrained CloudSEN12+ `unetmobv2_v2` reference (`0.6732`/`0.6390` at `509px`, `0.6599`/`0.7171` at `2,000px`).
+- [x] **Locked Test Evaluation**: Executed `scripts/evaluate.py --split test`, `scripts/eval_external_baselines.py --split test`, and `scripts/context_experiment.py --eval-split test` once after locking `val` protocol (`locked_test_509_w05.json`, `locked_test_509_b0.json`, `locked_test_2000_b0.json`, `locked_test_2000_context_oof.json`).
 
-### Phase E — Cleanup, Docs & Publication (Blueprint Week 10)
+### Phase E — Cleanup, Docs & Publication — **IN PROGRESS**
 - [x] Fix minor doc/CLI mismatch in `README.md` (`scripts/evaluate.py` uses `--checkpoints`, whereas `README.md` example previously showed `--models`).
-- [x] Add `scripts/run_phase_d.py` batch runner for multi-seed/multi-fraction sweeps.
-- [ ] Update `README.md` with real measured results, failure cases, and final artifact links.
-- [ ] Prepare 3-minute demo and workshop/conference manuscript (*Soft Geometry Priors for Label-Efficient Sentinel-2 Cloud Shadow Segmentation*).
+- [x] Add `scripts/run_phase_d.py` batch runner for multi-seed/multi-fraction sweeps and `scripts/eval_external_baselines.py` for `B0` benchmarks.
+- [x] Update `README.md` with measured validation & locked-test results, honest negative-control findings, and artifact links.
+- [ ] Scale `2,000×2,000` scenes (e.g., 40+ ROIs) & multi-seed OOF sweeps, then prepare 3-minute demo and workshop/conference manuscript (*Soft Geometry Priors for Label-Efficient Sentinel-2 Cloud Shadow Segmentation*).
 
 ---
 
 ## 3. Recommended Next Tasks (Pick One)
 
-1. **Best Immediate Task — Multi-Seed `509×509` & `2,000×2,000` Curves (`E04`, `>= 3` Seeds):**  
-   Run `scripts/run_phase_d.py --seeds 42 43 44 --fractions 0.10 0.25 0.50 1.0` (with weighted+Dice configs) and multi-seed OOF `context_experiment.py` to test whether scaling `2,000×2,000` ROIs (e.g., 40+ scenes) separates `B4` from `B5_support_only` and `B6_wrong_azimuth`.
-2. **External Baselines (`B0` Sen2Cor / CloudS2Mask) & `E02` SSL Gate Decision:**  
-   Compare `cloudmask_sen2cor` / `cloudmask_unetmobv2_v2` from `tacofoundation:cloudsen12-extra` on matching ROIs and record `E02` SSL deferral or compatible 6-band SSL weights.
-3. **Locked Test Evaluation & Manuscript (`Phase E`):**  
-   Freeze hyperparameters & thresholds on validation, run `scripts/evaluate.py --split test` and `context_experiment.py --eval-split test` once, then update `README.md` with final tables and draft the workshop paper.
+1. **Scale `2,000×2,000` ROIs & GPU Training:**  
+   Ingest 40+ full-context Sentinel-2 scenes (`manifests/cloudsen12_l2a_2000_manifest.parquet`) and train multi-seed OOF models on GPU to test whether larger training sets separate `B4_soft_residual` from `B5_support_only` and `B6_shuffled_cloud`.
+2. **Pretrain / Acquire Verified 6-Band L2A SSL Encoder (`E02`):**  
+   Pretrain a 6-band Sentinel-2 MoCo/DeepCluster encoder passing `verify_and_load_ssl_encoder` so `B2_ssl_unet` can be un-deferred.
+3. **3-Minute Demo & Manuscript (`Phase E`):**  
+   Package interactive Streamlit/FastAPI demo walkthroughs and write up the negative-control and support-aware findings in the workshop manuscript (*Soft Geometry Priors for Label-Efficient Sentinel-2 Cloud Shadow Segmentation*).
 
 ---
 

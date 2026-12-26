@@ -98,6 +98,31 @@ streamlit run dashboard/app.py
 uvicorn api.app:app --reload
 ```
 
+## Measured Results (CloudSEN12+ L2A Subset)
+
+All CloudSEN12+ experiments keep `roi_id`, `acquisition_id`, file `sha256`, and spatial footprints strictly disjoint across splits (`manifests/cloudsen12_l2a_manifest.parquet`: 30 train / 10 val / 10 test ROIs at `509×509`; `manifests/cloudsen12_l2a_2000_manifest.parquet`: 12 train / 8 val / 6 test scenes at `2,000×2,000`).
+
+### 1. External Baselines (`B0`) & Labelled `509×509` Runs (`w05`: weighted CE + Dice `0.5`)
+
+- **Operational Sentinel-2 Sen2Cor (`B0_sen2cor_scl`)**:
+  - `509×509` (`val` / locked `test`, `n=10` ROIs each): `shadow_iou = 0.1659` (`[0.0832, 0.2396]`) / `0.1827` (`[0.0932, 0.2770]`), `shadow_recall = 0.1679` / `0.1934`, `clear_water_retention = 99.96%` / `99.76%` ([external_b0_509_val.json](artifacts/cloudsen12_eval/external_b0_509_val.json), [locked_test_509_b0.json](artifacts/cloudsen12_eval/locked_test_509_b0.json)).
+  - `2,000×2,000` (`val` `n=8` / locked `test` `n=6` scenes): `shadow_iou = 0.1079` / `0.0056` (`[0.0, 0.0249]`), `shadow_recall = 0.1182` / `0.0057`, `clear_water_retention = 99.45%` / `99.02%` ([external_b0_2000_val.json](artifacts/cloudsen12_eval/external_b0_2000_val.json), [locked_test_2000_b0.json](artifacts/cloudsen12_eval/locked_test_2000_b0.json)).
+- **CloudSEN12+ Benchmark Reference (`external_unetmobv2_v2`)** *(shares CloudSEN12+ training geography; reference only)*:
+  - `509×509` `val` / `test`: `shadow_iou = 0.6732` / `0.6390`, `clear_water_retention = 99.06%` / `97.50%`.
+  - `2,000×2,000` `val` / `test`: `shadow_iou = 0.6599` / `0.7171`, `clear_water_retention = 98.80%` / `97.94%`.
+- **Supervised `509×509` 25%-Label 3-Seed Evaluation (`seeds 42, 43, 44`, [val_w05_25pct_3seeds.json](artifacts/cloudsen12_eval/val_w05_25pct_3seeds.json), [locked_test_509_w05.json](artifacts/cloudsen12_eval/locked_test_509_w05.json))**:
+  - `B1_unet` (`25%`): `val shadow_iou = 0.2681–0.3079` (mean water retention `30.37%`); `test shadow_iou = 0.1995–0.2545` (mean `0.2285`, mean water retention `21.29%`).
+  - `B3_hard_geometry` (support-gated hard prior, `25%`): `val shadow_iou = 0.3114–0.3627` (mean water retention `64.41%`, `+34.04` pts vs `B1`); `test shadow_iou = 0.2022–0.2681` (mean `0.2353`, mean water retention `47.19%`, `+25.90` pts vs `B1`).
+  - `B4_soft_residual`, `B5_support_only`, `B5_zero_prior`, and `B6_wrong_azimuth` all stayed within `0.004` IoU of `B1_unet` on both `val` (`0.2710–0.3079`) and `test` (`0.1996–0.2548`) across `10%/25%/50%/100%` budgets because Stage-1 U-Net overfit the 30-ROI training split (`best_epoch = 1` in Stage-2) and `509×509` patches frequently lacked the source cloud.
+- **`E02` (`B2_ssl_unet`)**: Formally deferred under §7.3 Checkpoint Gate in [experiment_matrix.md](research/experiment_matrix.md) (no verified 6-band L2A MoCo/DeepCluster checkpoint; RGB/ImageNet weights rejected).
+- **`E09` CPU Efficiency (`509×509`, [cpu_profile.json](artifacts/cloudsen12_eval/cpu_profile.json))**: Streaming `B4` adds `+8.0%` latency over `B1` (`349.0` vs `323.1 ms/patch`, `1.93M` params, `11.87 MB` peak Python alloc).
+
+### 2. `2,000×2,000` Context Window & 3-Fold OOF Study ([context_study_2000_oof.json](artifacts/cloudsen12_eval/context_study_2000_oof.json), [locked_test_2000_context_oof.json](artifacts/cloudsen12_eval/locked_test_2000_context_oof.json))
+
+- **Geometry Coverage**: Increasing context from `509×509` to `2,000×2,000` increases cloud-source `support` on synthetic tilted geometry (`45°` SZA: `28.61% → 100.0%`, `60°` SZA: `15.21% → 68.99%`) while streaming cuts peak memory from `503.54 MiB` to `91.55 MiB` (`max_abs_diff = 0.0`).
+- **Validation OOF (`n=8` scenes, `60` train targets)**: `B1 = 0.6788` (`88.72%` water retention), `B5_zero_prior = 0.7472`, and `B4_soft_residual` rises from `0.7276` (`256px`) to `0.7873` (`509px`, `99.86%` water retention) and `0.7831` (`2,000px`, `99.57%` water retention); however, `B5_support_only` (`0.7945` / `0.7804`) and `B6_wrong_azimuth` (`0.7890`) match `B4` within bootstrap uncertainty (`p = 0.736`).
+- **Locked Test OOF (`n=6` scenes, `393,216` valid px, `9,487` water px)**: `B1_unet = 0.3341` (`100.0%` water retention), `B5_zero_prior = 0.3343`, `B4_soft_residual = 0.3919` (`256px`) / `0.5316` (`509px`) / `0.3343` (`2,000px`), while negative controls `B5_support_only` (`0.3552 / 0.3757 / 0.3647`) and `B6_shuffled_cloud` (`0.3844 / 0.5219 / 0.5235`) still match `B4` (`p >= 0.196` across all context sizes). **Failure / Negative-Control Finding:** With `12` train / `6` test large scenes, neither `509×509` nor `2,000×2,000` experiments yet demonstrate statistically significant directional cloud-shadow gain (`B4 > B5_support_only, B6`), whereas support-aware `B3` hard filtering consistently improves clear-water retention on `509×509` (`+25.9` pts test, `+34.0` pts val).
+
 ## Release Governance & Licensing
 
 - **Repository code:** MIT License (`pyproject.toml`).

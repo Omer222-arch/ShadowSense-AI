@@ -24,6 +24,9 @@ def _run_or_load(
     db_path: Path | None,
     baseline_checkpoint: Path | None = None,
     epochs_override: int | None = None,
+    use_class_weights: bool | None = None,
+    dice_weight: float | None = None,
+    exp_prefix: str = "",
     overwrite: bool = False,
 ) -> dict[str, Any]:
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
@@ -31,6 +34,12 @@ def _run_or_load(
         cfg["baseline_checkpoint"] = str(baseline_checkpoint)
     if epochs_override is not None:
         cfg["epochs"] = int(epochs_override)
+    if use_class_weights is not None:
+        cfg["use_class_weights"] = bool(use_class_weights)
+    if dice_weight is not None:
+        cfg["dice_weight"] = float(dice_weight)
+    if exp_prefix:
+        cfg["experiment_name"] = f"{exp_prefix}_{cfg.get('experiment_name', cfg['variant'])}"
 
     run_name = f"{cfg.get('experiment_name', cfg['variant'])}_f{int(round(fraction * 100))}_s{seed}"
     summary_path = output_dir / run_name / "summary.json"
@@ -64,6 +73,9 @@ def main() -> None:
         choices=["B1", "B3", "B4", "B5", "B5_support", "B6", "B6_shuffled"],
     )
     parser.add_argument("--epochs", type=int, default=None, help="Optional epoch cap override for all runs.")
+    parser.add_argument("--use-class-weights", action="store_true", help="Enable train-only inverse-frequency class weights.")
+    parser.add_argument("--dice-weight", type=float, default=None, help="Optional soft Dice loss weight override.")
+    parser.add_argument("--exp-prefix", type=str, default="", help="Optional prefix for experiment_name.")
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
@@ -77,6 +89,7 @@ def main() -> None:
         "B6_shuffled": Path("configs/shuffled_cloud.yaml"),
     }
 
+    cw_override = True if args.use_class_weights else None
     summaries: list[dict[str, Any]] = []
     for seed in args.seeds:
         for frac in args.fractions:
@@ -88,6 +101,9 @@ def main() -> None:
                 output_dir=args.output_dir,
                 db_path=args.db,
                 epochs_override=args.epochs,
+                use_class_weights=cw_override,
+                dice_weight=args.dice_weight,
+                exp_prefix=args.exp_prefix,
                 overwrite=args.overwrite,
             )
             summaries.append(b1_summary)
@@ -105,6 +121,9 @@ def main() -> None:
                     db_path=args.db,
                     baseline_checkpoint=b1_ckpt,
                     epochs_override=args.epochs,
+                    use_class_weights=cw_override,
+                    dice_weight=args.dice_weight,
+                    exp_prefix=args.exp_prefix,
                     overwrite=args.overwrite,
                 )
                 summaries.append(s)

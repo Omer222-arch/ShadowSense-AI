@@ -7,7 +7,9 @@ from pathlib import Path
 import yaml
 
 from scripts.audit import generate_smoke_dataset
+from scripts.eval_external_baselines import map_sen2cor_scl_to_shadowsense
 from scripts.train import train_from_config
+from shadowsense.data.loader import CLEAR, IGNORE, SHADOW, THICK_CLOUD, THIN_CLOUD
 from shadowsense.models.fusion import MODEL_VARIANTS
 
 
@@ -45,3 +47,14 @@ def test_b3_hard_geometry_frozen_baseline_training_path(tmp_path: Path) -> None:
     b3_sum = train_from_config(b3_cfg, manifest, seed=42, fraction=1.0, output_dir=runs_dir, db_path=db)
     assert b3_sum["variant"] == "B3_hard_geometry"
     assert Path(b3_sum["checkpoint_path"]).exists()
+
+
+def test_sen2cor_scl_mapping() -> None:
+    import numpy as np
+
+    scl = np.array([[0, 1, 2, 3], [4, 6, 8, 10]], dtype=np.uint8)
+    mapped = map_sen2cor_scl_to_shadowsense(scl)
+    assert mapped.tolist() == [
+        [CLEAR, CLEAR, CLEAR, SHADOW],
+        [CLEAR, CLEAR, THICK_CLOUD, THIN_CLOUD],
+    ]

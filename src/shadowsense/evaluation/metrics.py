@@ -26,7 +26,7 @@ def update_confusion(
     """Accumulate (num_classes, num_classes) confusion matrix ignoring ignore_index pixels."""
     p = np.asarray(pred).ravel()
     t = np.asarray(target).ravel()
-    valid = (t != ignore_index) & (t >= 0) & (t < num_classes)
+    valid = (t != ignore_index) & (t >= 0) & (t < num_classes) & (p >= 0) & (p < num_classes)
     if not np.any(valid):
         return confusion
     p_v = p[valid].astype(np.int64)
