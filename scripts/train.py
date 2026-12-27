@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import time
 from pathlib import Path
@@ -44,6 +45,18 @@ def seed_everything(seed: int) -> None:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _atomic_torch_save(payload: dict[str, Any], path: Path) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    torch.save(payload, tmp)
+    os.replace(tmp, path)
 
 
 class PatchDataset(Dataset):
@@ -172,15 +185,17 @@ def train_from_config(
     output_dir: Path,
     db_path: Path | None = None,
     device_str: str | None = None,
+    sampling_seed: int | None = None,
 ) -> dict[str, Any]:
     """Train a ShadowSense model variant under strict split and leakage controls."""
     seed_everything(seed)
+    sample_seed = seed if sampling_seed is None else int(sampling_seed)
     device = torch.device(
         device_str if device_str else ("cuda" if torch.cuda.is_available() else "cpu")
     )
 
     df = load_manifest(manifest_path, verify=True)
-    train_ids = nested_train_groups(df, fraction=fraction, seed=seed)
+    train_ids = nested_train_groups(df, fraction=fraction, seed=sample_seed)
     train_df = df[df["patch_id"].isin(train_ids)].reset_index(drop=True)
     val_df = df[df["split"] == "val"].reset_index(drop=True)
     if val_df.empty:
@@ -303,10 +318,10 @@ def train_from_config(
             f"({elapsed_s:.1f}s)",
             flush=True,
         )
-        torch.save(
+        _atomic_torch_save(
             {
                 "model_state_dict": model.state_dict(),
-                "config": {**cfg, "seed": seed, "label_fraction": fraction},
+                "config": {**cfg, "seed": seed, "sampling_seed": sample_seed, "label_fraction": fraction},
                 "norm_stats": {
                     "mean": mean.tolist(),
                     "std": std.tolist(),
@@ -368,10 +383,10 @@ def train_from_config(
                 best_epoch = epoch
                 best_val_metrics = val_metrics
                 epochs_no_improve = 0
-                torch.save(
+                _atomic_torch_save(
                     {
                         "model_state_dict": model.state_dict(),
-                        "config": {**cfg, "seed": seed, "label_fraction": fraction},
+                        "config": {**cfg, "seed": seed, "sampling_seed": sample_seed, "label_fraction": fraction},
                         "norm_stats": {
                             "mean": mean.tolist(),
                             "std": std.tolist(),
@@ -389,28 +404,35 @@ def train_from_config(
                     break
 
     manifest_digest = compute_manifest_digest(df)
+    config_hash = compute_dict_sha256(cfg)
+    ckpt_sha = compute_file_sha256(ckpt_path)
+    baseline_ckpt_sha = compute_file_sha256(baseline_ckpt_path) if baseline_ckpt_path else ""
     summary_path = run_dir / "summary.json"
     summary = {
         "run_name": run_name,
         "variant": variant,
         "seed": seed,
+        "sampling_seed": sample_seed,
         "label_fraction": fraction,
         "num_train_patches": len(train_ids),
         "manifest_digest": manifest_digest,
+        "config_hash": config_hash,
+        "checkpoint_sha256": ckpt_sha,
+        "baseline_checkpoint_sha256": baseline_ckpt_sha,
         "best_epoch": best_epoch,
         "best_val_shadow_iou": best_iou,
         "val_metrics": best_val_metrics,
         "checkpoint_path": str(ckpt_path),
     }
-    (run_dir / "history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
-    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    _atomic_write_text(run_dir / "history.json", json.dumps(history, indent=2))
+    _atomic_write_text(summary_path, json.dumps(summary, indent=2))
 
     if db_path is not None and db_path.exists():
         reg = ExperimentRegistry(db_path)
         reg.record_run(
             run_name,
-            config_hash=compute_dict_sha256(cfg),
-            model_hash=compute_file_sha256(ckpt_path),
+            config_hash=config_hash,
+            model_hash=ckpt_sha,
             status="complete",
             manifest_hash=manifest_digest,
             artifact_uri=str(summary_path),
@@ -424,6 +446,7 @@ def main() -> None:
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--sampling-seed", type=int, default=None, help="Optional ROI subsetting seed distinct from model init seed.")
     parser.add_argument("--fraction", type=float, default=1.0)
     parser.add_argument("--variant", type=str, default=None)
     parser.add_argument("--baseline-checkpoint", type=Path, default=None)
@@ -449,6 +472,7 @@ def main() -> None:
         output_dir=args.output_dir,
         db_path=args.db,
         device_str=args.device,
+        sampling_seed=args.sampling_seed,
     )
     print(json.dumps(summary, indent=2))
 

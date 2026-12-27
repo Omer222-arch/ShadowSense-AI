@@ -20,10 +20,11 @@ from shadowsense.evaluation.metrics import ConfusionAccumulator
 
 
 def map_sen2cor_scl_to_shadowsense(scl: np.ndarray) -> np.ndarray:
-    """Map Sentinel-2 L2A SCL codes to ShadowSense classes (0=clear,1=thick,2=thin,3=shadow,255=ignore).
+    """Map native Sentinel-2 L2A SCL codes to ShadowSense classes (0=clear,1=thick,2=thin,3=shadow,255=ignore).
 
-    ESA Sen2Cor SCL codes:
-        0, 1: No Data / Saturated -> CLEAR (0) on valid pixels (masking handled by sample.valid_mask)
+    ESA Sen2Cor SCL codes (Sentinel Hub / SNAP standard):
+        0: No Data -> IGNORE (255)
+        1: Saturated or Defective -> IGNORE (255)
         3: Cloud Shadows -> SHADOW (3)
         8, 9: Cloud Medium/High Prob -> THICK_CLOUD (1)
         10: Thin Cirrus -> THIN_CLOUD (2)
@@ -31,6 +32,7 @@ def map_sen2cor_scl_to_shadowsense(scl: np.ndarray) -> np.ndarray:
     """
     arr = np.asarray(scl)
     out = np.full(arr.shape, CLEAR, dtype=np.uint8)
+    out[(arr == 0) | (arr == 1)] = IGNORE
     out[arr == 3] = SHADOW
     out[(arr == 8) | (arr == 9)] = THICK_CLOUD
     out[arr == 10] = THIN_CLOUD
@@ -58,8 +60,10 @@ def evaluate_external_on_manifest(
     acc_sen2cor = ConfusionAccumulator()
     acc_unetmob = ConfusionAccumulator()
     missing: list[str] = []
+    sen2cor_histograms: dict[str, dict[str, int]] = {}
+    sen2cor_per_scene: list[dict[str, Any]] = []
 
-    def _fetch_one(row: dict[str, Any]) -> tuple[str, str, np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+    def _fetch_one(row: dict[str, Any]) -> tuple[str, str, np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None, dict[str, int] | None]:
         pid = str(row["patch_id"])
         roi_id = str(row["roi_id"])
         sample = load_patch(row["image_uri"], row["label_uri"], patch_id=pid, roi_id=roi_id)
@@ -73,16 +77,19 @@ def evaluate_external_on_manifest(
             water_mask = w_arr[0] == 1
 
         if pid not in extra_lookup:
-            return pid, roi_id, sample.label, water_mask, None, None
+            return pid, roi_id, sample.label, water_mask, None, None, None
 
         ex_s = extra.read(extra_lookup[pid])
         scl_pred = None
         mob_pred = None
+        scl_hist = None
 
         scl_m = ex_s[ex_s["tortilla:id"] == "cloudmask_sen2cor"]
         if not scl_m.empty:
             with rasterio.open(scl_m.iloc[0].read()) as src:
                 scl_raw = src.read(1)[:H, :W]
+            u_vals, u_cnts = np.unique(scl_raw[sample.valid_mask], return_counts=True)
+            scl_hist = {str(int(k)): int(v) for k, v in zip(u_vals, u_cnts)}
             scl_pred = map_sen2cor_scl_to_shadowsense(scl_raw)
             scl_pred[~sample.valid_mask] = IGNORE
 
@@ -92,15 +99,32 @@ def evaluate_external_on_manifest(
                 mob_raw = src.read(1)[:H, :W].astype(np.uint8)
             mob_pred = np.where(sample.valid_mask, mob_raw, IGNORE).astype(np.uint8)
 
-        return pid, roi_id, sample.label, water_mask, scl_pred, mob_pred
+        return pid, roi_id, sample.label, water_mask, scl_pred, mob_pred, scl_hist
 
     records = sub.to_dict(orient="records")
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         futures = [pool.submit(_fetch_one, r) for r in records]
         for fut in tqdm(as_completed(futures), total=len(futures), desc=f"Evaluating B0 ({split})"):
-            pid, roi_id, label, water_mask, scl_pred, mob_pred = fut.result()
+            pid, roi_id, label, water_mask, scl_pred, mob_pred, scl_hist = fut.result()
             if scl_pred is not None:
                 acc_sen2cor.update(scl_pred, label, roi_id=roi_id, water_mask=water_mask)
+                if scl_hist is not None:
+                    sen2cor_histograms[pid] = scl_hist
+                scene_acc = ConfusionAccumulator()
+                scene_acc.update(scl_pred, label, roi_id=roi_id, water_mask=water_mask)
+                sm = scene_acc.compute()
+                sen2cor_per_scene.append(
+                    {
+                        "patch_id": pid,
+                        "roi_id": roi_id,
+                        "shadow_iou": sm["shadow_iou"],
+                        "shadow_recall": sm["shadow_recall"],
+                        "clear_water_retention": sm["clear_water_retention"],
+                        "invalid_predictions": sm["invalid_predictions"],
+                        "scl_interior_0_or_1": int((scl_hist or {}).get("0", 0) + (scl_hist or {}).get("1", 0)),
+                        "scl_3_shadow_pixels": int((scl_hist or {}).get("3", 0)),
+                    }
+                )
             else:
                 missing.append(f"{pid}:sen2cor")
             if mob_pred is not None:
@@ -110,7 +134,7 @@ def evaluate_external_on_manifest(
 
     res_sen2cor = {
         "model": "B0_sen2cor_scl",
-        "note": "Operational Sentinel-2 L2A SCL (zero CloudSEN12 training leakage)",
+        "note": "Operational Sentinel-2 L2A native SCL (0,1->IGNORE, 3->SHADOW, 8|9->THICK, 10->THIN)",
         "split": split,
         **acc_sen2cor.compute(),
         **{
@@ -118,6 +142,9 @@ def evaluate_external_on_manifest(
             for k, v in roi_bootstrap_ci(acc_sen2cor.roi_confusions, n_bootstrap=n_bootstrap, seed=seed).items()
             if k in {"ci_low", "ci_high", "n_rois"}
         },
+        "confusion_matrices": acc_sen2cor.to_confusion_dict(),
+        "per_scene": sorted(sen2cor_per_scene, key=lambda x: x["patch_id"]),
+        "raw_scl_histograms": sen2cor_histograms,
     }
     res_unetmob = {
         "model": "external_unetmobv2_v2",
@@ -129,6 +156,7 @@ def evaluate_external_on_manifest(
             for k, v in roi_bootstrap_ci(acc_unetmob.roi_confusions, n_bootstrap=n_bootstrap, seed=seed).items()
             if k in {"ci_low", "ci_high", "n_rois"}
         },
+        "confusion_matrices": acc_unetmob.to_confusion_dict(),
     }
     return {
         "manifest": str(manifest_path),

@@ -353,6 +353,24 @@ def shuffle_cloud_map(cloud: np.ndarray, seed: int = 42) -> np.ndarray:
     return flat.reshape(arr.shape)
 
 
+def block_shuffle_cloud_map(cloud: np.ndarray, block_size: int = 16, seed: int = 42) -> np.ndarray:
+    """Permute non-overlapping spatial blocks to preserve local cloud texture while breaking global direction."""
+    arr = np.asarray(cloud, dtype=np.float32)
+    H, W = arr.shape
+    bs = max(1, int(block_size))
+    n_bh = H // bs
+    n_bw = W // bs
+    if n_bh < 2 or n_bw < 2:
+        return shuffle_cloud_map(arr, seed=seed)
+    out = arr.copy()
+    bh_w, bw_w = n_bh * bs, n_bw * bs
+    blocks = out[:bh_w, :bw_w].reshape(n_bh, bs, n_bw, bs).transpose(0, 2, 1, 3).reshape(n_bh * n_bw, bs, bs)
+    rng = np.random.default_rng(int(seed))
+    perm = rng.permutation(blocks.shape[0])
+    out[:bh_w, :bw_w] = blocks[perm].reshape(n_bh, n_bw, bs, bs).transpose(0, 2, 1, 3).reshape(bh_w, bw_w)
+    return out
+
+
 def detect_off_patch_context(
     shape: tuple[int, int],
     az_deg: float | None,

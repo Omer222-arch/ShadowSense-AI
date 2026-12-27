@@ -23,6 +23,7 @@ from shadowsense.evaluation.bootstrap import paired_roi_bootstrap
 from shadowsense.evaluation.metrics import ConfusionAccumulator
 from shadowsense.geometry.projection import (
     DEFAULT_HEIGHTS_M,
+    block_shuffle_cloud_map,
     compute_displacement_pixels,
     prior_with_support,
     shift,
@@ -107,12 +108,13 @@ def _build_oof_backbone_models(
     base_cfg: dict[str, Any],
     oof_folds: int,
     seed: int,
-) -> dict[str, tuple[torch.nn.Module, np.ndarray, np.ndarray]]:
+) -> tuple[dict[str, tuple[torch.nn.Module, np.ndarray, np.ndarray]], list[list[str]]]:
     """Train K ROI-grouped out-of-fold B1 backbones so residual training never uses in-sample logits."""
     rois = sorted(train_df["roi_id"].astype(str).unique().tolist())
     rng = np.random.default_rng(seed)
     perm_rois = list(rng.permutation(rois))
     folds = [set(perm_rois[i::oof_folds]) for i in range(oof_folds)]
+    fold_lists = [sorted(f) for f in folds]
 
     scale = float(base_cfg.get("radiometric_scale", 10000.0))
     crop_size = int(base_cfg.get("crop_size", 256))
@@ -172,7 +174,7 @@ def _build_oof_backbone_models(
 
         for r in f_oof_df.itertuples(index=False):
             patch_to_model[str(r.patch_id)] = (backbone, mean, std)
-    return patch_to_model
+    return patch_to_model, fold_lists
 
 
 def run_real_context_study(
@@ -201,8 +203,11 @@ def run_real_context_study(
 
     train_df = df[df["split"] == "train"].reset_index(drop=True)
     oof_models: dict[str, tuple[torch.nn.Module, np.ndarray, np.ndarray]] = {}
+    oof_fold_lists: list[list[str]] = []
     if oof_folds > 1 and train_df["roi_id"].nunique() >= oof_folds:
-        oof_models = _build_oof_backbone_models(train_df, base_cfg=base_cfg, oof_folds=oof_folds, seed=seed)
+        oof_models, oof_fold_lists = _build_oof_backbone_models(
+            train_df, base_cfg=base_cfg, oof_folds=oof_folds, seed=seed
+        )
 
     def _prepare_split(split_name: str, is_train: bool) -> list[dict[str, Any]]:
         sub = df[df["split"] == split_name].reset_index(drop=True)
@@ -272,7 +277,15 @@ def run_real_context_study(
                         heights_m=model.heights_m,
                         valid_mask=sample.valid_mask,
                     )
-                    full_prior_2k = (p2k, s2k, pw2k, ps2k)
+                    pbs2k, _ = prior_with_support(
+                        block_shuffle_cloud_map(cloud_full, block_size=16, seed=seed),
+                        az_deg=sample.sun_azimuth,
+                        zen_deg=sample.sun_zenith,
+                        pixel_m=model.pixel_m,
+                        heights_m=model.heights_m,
+                        valid_mask=sample.valid_mask,
+                    )
+                    full_prior_2k = (p2k, s2k, pw2k, ps2k, pbs2k)
 
                 for cy, cx in centers:
                     tgt_logits = _crop_around(logits_full.numpy(), cy, cx, target_size)
@@ -280,15 +293,16 @@ def run_real_context_study(
                     tgt_label = _crop_around(sample.label, cy, cx, target_size)
                     tgt_water = _crop_around(water_full, cy, cx, target_size) if water_full is not None else None
 
-                    priors_by_ctx: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+                    priors_by_ctx: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
                     for ctx in source_sizes:
                         if sample.sun_angle_valid and sample.sun_azimuth is not None and sample.sun_zenith is not None:
                             if ctx == 2000 and full_prior_2k is not None:
-                                p_ctx, s_ctx, pw_ctx, ps_ctx = full_prior_2k
+                                p_ctx, s_ctx, pw_ctx, ps_ctx, pbs_ctx = full_prior_2k
                                 p_tgt = _crop_around(p_ctx, cy, cx, target_size)
                                 s_tgt = _crop_around(s_ctx, cy, cx, target_size)
                                 pw_tgt = _crop_around(pw_ctx, cy, cx, target_size)
                                 ps_tgt = _crop_around(ps_ctx, cy, cx, target_size)
+                                pbs_tgt = _crop_around(pbs_ctx, cy, cx, target_size)
                             else:
                                 c_src = _crop_around(cloud_full, cy, cx, ctx)
                                 vm_src = _crop_around(sample.valid_mask, cy, cx, ctx)
@@ -316,15 +330,24 @@ def run_real_context_study(
                                     heights_m=model.heights_m,
                                     valid_mask=vm_src,
                                 )
+                                pbs_ctx, _ = prior_with_support(
+                                    block_shuffle_cloud_map(c_src, block_size=16, seed=seed),
+                                    az_deg=sample.sun_azimuth,
+                                    zen_deg=sample.sun_zenith,
+                                    pixel_m=model.pixel_m,
+                                    heights_m=model.heights_m,
+                                    valid_mask=vm_src,
+                                )
                                 half_c = ctx // 2
                                 p_tgt = _crop_around(p_ctx, half_c, half_c, target_size)
                                 s_tgt = _crop_around(s_ctx, half_c, half_c, target_size)
                                 pw_tgt = _crop_around(pw_ctx, half_c, half_c, target_size)
                                 ps_tgt = _crop_around(ps_ctx, half_c, half_c, target_size)
+                                pbs_tgt = _crop_around(pbs_ctx, half_c, half_c, target_size)
                             avail = np.ones((1, target_size, target_size), dtype=np.float32)
                         else:
                             z = np.zeros((target_size, target_size), dtype=np.float32)
-                            p_tgt = s_tgt = pw_tgt = ps_tgt = z
+                            p_tgt = s_tgt = pw_tgt = ps_tgt = pbs_tgt = z
                             avail = np.zeros((1, target_size, target_size), dtype=np.float32)
 
                         priors_by_ctx[ctx] = (
@@ -332,6 +355,7 @@ def run_real_context_study(
                             s_tgt[np.newaxis, ...].copy(),
                             pw_tgt[np.newaxis, ...].copy(),
                             ps_tgt[np.newaxis, ...].copy(),
+                            pbs_tgt[np.newaxis, ...].copy(),
                             avail,
                         )
 
@@ -349,19 +373,14 @@ def run_real_context_study(
         return items
 
     train_items = _prepare_split("train", is_train=True)
-    eval_items = _prepare_split(eval_split, is_train=False)
+    val_items = _prepare_split("val", is_train=False)
+    eval_items = val_items if eval_split == "val" else _prepare_split(eval_split, is_train=False)
 
-    # Evaluate fixed B1 baseline on central target
-    b1_acc = ConfusionAccumulator()
-    for it in eval_items:
-        pred = torch.argmax(it["logits"][0], dim=0).numpy().astype(np.uint8)
-        b1_acc.update(pred, it["label"], roi_id=it["roi_id"], water_mask=it["water"])
-    results: list[dict[str, Any]] = [{"arm": "B1_unet", "source_size": target_size, **b1_acc.compute()}]
-
+    # Always select best fusion epoch strictly on validation items (never test)
     cw = compute_class_weights([it["label"] for it in train_items]) if use_class_weights else None
     criterion = MaskedSegmentationLoss(ignore_index=IGNORE, class_weights=cw, dice_weight=dice_weight)
 
-    def _fit_and_eval_fusion(arm_name: str, ctx_size: int, mode: str) -> tuple[dict[str, Any], ConfusionAccumulator]:
+    def _fit_fusion_state(ctx_size: int, mode: str) -> dict[str, torch.Tensor]:
         seed_everything(seed)
         fusion = ShadowFusion()
         opt = torch.optim.AdamW(fusion.parameters(), lr=lr, weight_decay=1e-4)
@@ -370,7 +389,7 @@ def run_real_context_study(
         rng_ep = np.random.default_rng(seed)
 
         def _inputs(it: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-            p, s, pw, ps, av = it["ctx"][ctx_size]
+            p, s, pw, ps, pbs, av = it["ctx"][ctx_size]
             if mode == "prior":
                 p_use, s_use = p, s
             elif mode == "zero_prior":
@@ -381,6 +400,8 @@ def run_real_context_study(
                 p_use, s_use = pw, s
             elif mode == "shuffled":
                 p_use, s_use = ps, s
+            elif mode == "block_shuffled":
+                p_use, s_use = pbs, s
             else:
                 raise ValueError(mode)
             return torch.from_numpy(p_use), torch.from_numpy(s_use), torch.from_numpy(av)
@@ -400,7 +421,7 @@ def run_real_context_study(
             fusion.eval()
             acc = ConfusionAccumulator()
             with torch.no_grad():
-                for it in eval_items:
+                for it in val_items:
                     p_t, s_t, av_t = _inputs(it)
                     out = fusion(it["logits"], p_t.unsqueeze(0), it["nir"], av_t.unsqueeze(0), support=s_t.unsqueeze(0))
                     pred = torch.argmax(out[0], dim=0).numpy().astype(np.uint8)
@@ -409,77 +430,162 @@ def run_real_context_study(
             if float(m["shadow_iou"]) >= best_iou:
                 best_iou = float(m["shadow_iou"])
                 best_state = {k: v.clone() for k, v in fusion.state_dict().items()}
+        return best_state
 
-        fusion.load_state_dict(best_state)
-        fusion.eval()
-        final_acc = ConfusionAccumulator()
-        sup_vals = []
-        with torch.no_grad():
-            for it in eval_items:
-                p_t, s_t, av_t = _inputs(it)
-                sup_vals.append(float(s_t.mean().item()))
-                out = fusion(it["logits"], p_t.unsqueeze(0), it["nir"], av_t.unsqueeze(0), support=s_t.unsqueeze(0))
-                pred = torch.argmax(out[0], dim=0).numpy().astype(np.uint8)
-                final_acc.update(pred, it["label"], roi_id=it["roi_id"], water_mask=it["water"])
-        res = {
-            "arm": arm_name,
-            "source_size": ctx_size,
-            "mean_support": float(np.mean(sup_vals)) if sup_vals else 0.0,
-            **final_acc.compute(),
+    fitted_states: dict[tuple[str, int], dict[str, torch.Tensor]] = {}
+    arms_spec = [
+        ("B4_soft_residual", "prior"),
+        ("B5_zero_prior", "zero_prior"),
+        ("B5_support_only", "support_only"),
+        ("B6_wrong_azimuth", "wrong_azimuth"),
+        ("B6_shuffled_cloud", "shuffled"),
+        ("B6_block_shuffled", "block_shuffled"),
+    ]
+    for ctx in source_sizes:
+        for arm_name, mode in arms_spec:
+            fitted_states[(arm_name, ctx)] = _fit_fusion_state(ctx, mode)
+
+    def _score_split(split_name_s: str, split_items: list[dict[str, Any]]) -> dict[str, Any]:
+        b1_acc = ConfusionAccumulator()
+        for it in split_items:
+            pred = torch.argmax(it["logits"][0], dim=0).numpy().astype(np.uint8)
+            b1_acc.update(pred, it["label"], roi_id=it["roi_id"], water_mask=it["water"])
+        results: list[dict[str, Any]] = [
+            {"arm": "B1_unet", "source_size": target_size, **b1_acc.compute(), "confusion_matrices": b1_acc.to_confusion_dict()}
+        ]
+
+        accs: dict[tuple[str, int], ConfusionAccumulator] = {}
+        for ctx in source_sizes:
+            b3_acc = ConfusionAccumulator()
+            for it in split_items:
+                p, s, _, _, _, av = it["ctx"][ctx]
+                active = (av[0] > 0.5) & (s[0] > 0.0)
+                pen = (1.0 - (p[0] > 0.1).astype(np.float32)) * active.astype(np.float32) * 1e4
+                lg = it["logits"][0].numpy().copy()
+                lg[3] -= pen
+                pred = np.argmax(lg, axis=0).astype(np.uint8)
+                b3_acc.update(pred, it["label"], roi_id=it["roi_id"], water_mask=it["water"])
+            results.append(
+                {"arm": "B3_hard_geometry", "source_size": ctx, **b3_acc.compute(), "confusion_matrices": b3_acc.to_confusion_dict()}
+            )
+
+            for arm_name, mode in arms_spec:
+                fusion = ShadowFusion()
+                fusion.load_state_dict(fitted_states[(arm_name, ctx)])
+                fusion.eval()
+                final_acc = ConfusionAccumulator()
+                sup_vals = []
+                with torch.no_grad():
+                    for it in split_items:
+                        p, s, pw, ps, pbs, av = it["ctx"][ctx]
+                        if mode == "prior":
+                            p_use, s_use = p, s
+                        elif mode == "zero_prior":
+                            p_use, s_use = np.zeros_like(p), np.ones_like(s)
+                        elif mode == "support_only":
+                            p_use, s_use = np.zeros_like(p), s
+                        elif mode == "wrong_azimuth":
+                            p_use, s_use = pw, s
+                        elif mode == "shuffled":
+                            p_use, s_use = ps, s
+                        else:
+                            p_use, s_use = pbs, s
+                        p_t, s_t, av_t = torch.from_numpy(p_use), torch.from_numpy(s_use), torch.from_numpy(av)
+                        sup_vals.append(float(s_t.mean().item()))
+                        out = fusion(it["logits"], p_t.unsqueeze(0), it["nir"], av_t.unsqueeze(0), support=s_t.unsqueeze(0))
+                        pred = torch.argmax(out[0], dim=0).numpy().astype(np.uint8)
+                        final_acc.update(pred, it["label"], roi_id=it["roi_id"], water_mask=it["water"])
+                results.append(
+                    {
+                        "arm": arm_name,
+                        "source_size": ctx,
+                        "mean_support": float(np.mean(sup_vals)) if sup_vals else 0.0,
+                        **final_acc.compute(),
+                        "confusion_matrices": final_acc.to_confusion_dict(),
+                    }
+                )
+                accs[(arm_name, ctx)] = final_acc
+
+        paired_b4_vs_b5: list[dict[str, Any]] = []
+        leave_one_scene_out: list[dict[str, Any]] = []
+        from shadowsense.evaluation.metrics import compute_metrics_from_confusion
+        for ctx in source_sizes:
+            diff_sup = paired_roi_bootstrap(
+                accs[("B5_support_only", ctx)].roi_confusions,
+                accs[("B4_soft_residual", ctx)].roi_confusions,
+                n_bootstrap=500,
+                seed=seed,
+            )
+            diff_zero = paired_roi_bootstrap(
+                accs[("B5_zero_prior", ctx)].roi_confusions,
+                accs[("B4_soft_residual", ctx)].roi_confusions,
+                n_bootstrap=500,
+                seed=seed,
+            )
+            diff_bshuf = paired_roi_bootstrap(
+                accs[("B6_block_shuffled", ctx)].roi_confusions,
+                accs[("B4_soft_residual", ctx)].roi_confusions,
+                n_bootstrap=500,
+                seed=seed,
+            )
+            paired_b4_vs_b5.append(
+                {
+                    "source_size": ctx,
+                    "vs_support_only": diff_sup,
+                    "vs_zero_prior": diff_zero,
+                    "vs_block_shuffled": diff_bshuf,
+                }
+            )
+            b4_rois = accs[("B4_soft_residual", ctx)].roi_confusions
+            sup_rois = accs[("B5_support_only", ctx)].roi_confusions
+            for dropped in sorted(b4_rois.keys()):
+                keep = [r for r in b4_rois if r != dropped]
+                if not keep:
+                    continue
+                b4_m = np.sum([b4_rois[r] for r in keep], axis=0)
+                sup_m = np.sum([sup_rois[r] for r in keep], axis=0)
+                b4_iou = float(compute_metrics_from_confusion(b4_m)["shadow_iou"])
+                sup_iou = float(compute_metrics_from_confusion(sup_m)["shadow_iou"])
+                leave_one_scene_out.append(
+                    {
+                        "source_size": ctx,
+                        "dropped_roi": dropped,
+                        "b4_minus_support_only": b4_iou - sup_iou,
+                        "b4_iou": b4_iou,
+                        "support_only_iou": sup_iou,
+                    }
+                )
+
+        eval_scene_counts = [
+            {
+                "roi_id": it["roi_id"],
+                "valid_pixels": int(np.sum(it["label"] != IGNORE)),
+                "shadow_pixels": int(np.sum(it["label"] == 3)),
+                "water_pixels": int(np.sum((it["water"] == True) & (it["label"] != IGNORE))) if it["water"] is not None else 0,
+                "clear_water_pixels": int(np.sum((it["water"] == True) & (it["label"] == 0))) if it["water"] is not None else 0,
+            }
+            for it in split_items
+        ]
+        return {
+            "n_train_targets": len(train_items),
+            "n_eval_scenes": len(split_items),
+            "oof_folds": oof_folds if oof_models else 0,
+            "oof_folds_rois": oof_fold_lists,
+            "use_class_weights": use_class_weights,
+            "dice_weight": dice_weight,
+            "eval_split": split_name_s,
+            "selection_split": "val",
+            "target_size": target_size,
+            "eval_scene_central_counts": eval_scene_counts,
+            "results": results,
+            "paired_b4_comparisons": paired_b4_vs_b5,
+            "leave_one_scene_out": leave_one_scene_out,
         }
-        return res, final_acc
 
-    accs: dict[tuple[str, int], ConfusionAccumulator] = {}
-    for ctx in source_sizes:
-        b3_acc = ConfusionAccumulator()
-        for it in eval_items:
-            p, s, _, _, av = it["ctx"][ctx]
-            active = (av[0] > 0.5) & (s[0] > 0.0)
-            pen = (1.0 - (p[0] > 0.1).astype(np.float32)) * active.astype(np.float32) * 1e4
-            lg = it["logits"][0].numpy().copy()
-            lg[3] -= pen
-            pred = np.argmax(lg, axis=0).astype(np.uint8)
-            b3_acc.update(pred, it["label"], roi_id=it["roi_id"], water_mask=it["water"])
-        results.append({"arm": "B3_hard_geometry", "source_size": ctx, **b3_acc.compute()})
-
-        for arm_name, mode in [
-            ("B4_soft_residual", "prior"),
-            ("B5_zero_prior", "zero_prior"),
-            ("B5_support_only", "support_only"),
-            ("B6_wrong_azimuth", "wrong_azimuth"),
-            ("B6_shuffled_cloud", "shuffled"),
-        ]:
-            res, acc = _fit_and_eval_fusion(arm_name, ctx, mode)
-            results.append(res)
-            accs[(arm_name, ctx)] = acc
-
-    paired_b4_vs_b5: list[dict[str, Any]] = []
-    for ctx in source_sizes:
-        diff_sup = paired_roi_bootstrap(
-            accs[("B5_support_only", ctx)].roi_confusions,
-            accs[("B4_soft_residual", ctx)].roi_confusions,
-            n_bootstrap=500,
-            seed=seed,
-        )
-        diff_zero = paired_roi_bootstrap(
-            accs[("B5_zero_prior", ctx)].roi_confusions,
-            accs[("B4_soft_residual", ctx)].roi_confusions,
-            n_bootstrap=500,
-            seed=seed,
-        )
-        paired_b4_vs_b5.append({"source_size": ctx, "vs_support_only": diff_sup, "vs_zero_prior": diff_zero})
-
-    return {
-        "n_train_targets": len(train_items),
-        "n_eval_scenes": len(eval_items),
-        "oof_folds": oof_folds if oof_models else 0,
-        "use_class_weights": use_class_weights,
-        "dice_weight": dice_weight,
-        "eval_split": eval_split,
-        "target_size": target_size,
-        "results": results,
-        "paired_b4_comparisons": paired_b4_vs_b5,
-    }
+    out_payload = _score_split(eval_split, eval_items)
+    if eval_split != "val":
+        out_payload["val_results"] = _score_split("val", val_items)
+    return out_payload
 
 
 def main() -> None:

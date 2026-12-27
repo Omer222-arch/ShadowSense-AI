@@ -8,6 +8,7 @@ from rasterio.crs import CRS
 from rasterio.transform import Affine
 
 from shadowsense.geometry.projection import (
+    block_shuffle_cloud_map,
     compute_displacement_pixels,
     prior,
     prior_batch,
@@ -155,3 +156,8 @@ def test_invalid_azimuth_negative_empty_heights_nonsquare_and_combine_modes() ->
 
     shuf = shuffle_cloud_map(np.arange(16, dtype=np.float32).reshape(4, 4), seed=42)
     assert float(shuf.sum()) == pytest.approx(float(np.arange(16).sum()))
+
+    b_arr = np.arange(16 * 16, dtype=np.float32).reshape(16, 16)
+    b_shuf = block_shuffle_cloud_map(b_arr, block_size=8, seed=42)
+    assert b_shuf.shape == b_arr.shape
+    assert float(b_shuf.sum()) == pytest.approx(float(b_arr.sum()))

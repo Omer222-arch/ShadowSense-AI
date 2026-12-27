@@ -134,6 +134,23 @@ def test_end_to_end_smoke_pipeline_and_api(tmp_path: Path) -> None:
     assert arr.shape == (1, 64, 64)
     assert meta.crs is not None
 
+    # Shared inference parity across entry points (CLI export / Streamlit vs FastAPI, Review p.2)
+    from shadowsense.inference import run_patch_inference
+    import numpy as np
+
+    direct_row = df[df["patch_id"] == "roi_te_01_p00"].iloc[0]
+    direct_res, direct_arrays = run_patch_inference(
+        patch_row=direct_row,
+        checkpoint_path=b4_ckpt,
+        model_id=model_id,
+        artifacts_dir=artifacts_dir,
+        include_eval=True,
+    )
+    assert direct_res.geometry_status == pred_ok["geometry_status"]
+    assert direct_res.context_coverage == pytest.approx(pred_ok["context_coverage"])
+    assert direct_res.checkpoint_sha256 == pred_ok["checkpoint_sha256"]
+    assert np.array_equal(arr[0], direct_arrays["pred_mask"])
+
     # Error policies (§6): 404 unknown IDs, 503 missing checkpoint
     assert client.get("/patches/nonexistent").status_code == 404
     assert client.get("/runs/nonexistent").status_code == 404

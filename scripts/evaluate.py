@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from shadowsense.data.loader import load_patch, normalize_bands, read_geotiff
+from shadowsense.data.loader import IGNORE, load_patch, normalize_bands, read_geotiff
 from shadowsense.data.registry import compute_dict_sha256, compute_file_sha256, load_manifest
 from shadowsense.evaluation.bootstrap import paired_roi_bootstrap, roi_bootstrap_ci
 from shadowsense.evaluation.metrics import ConfusionAccumulator
@@ -73,9 +73,10 @@ def evaluate_checkpoint(
             water_mask = None
             if hasattr(row, "water_mask_uri") and row.water_mask_uri and not pd.isna(row.water_mask_uri):
                 w_arr, _ = read_geotiff(row.water_mask_uri)
-                water_mask = w_arr[0] > 0
+                water_mask = w_arr[0] == 1
 
-            acc.update(pred, sample.label, roi_id=sample.roi_id, water_mask=water_mask)
+            pred_scored = np.where(sample.valid_mask, pred, IGNORE).astype(np.uint8)
+            acc.update(pred_scored, sample.label, roi_id=sample.roi_id, water_mask=water_mask)
 
     metrics = acc.compute()
     boot = roi_bootstrap_ci(acc.roi_confusions, metric_key="shadow_iou", n_bootstrap=n_bootstrap, seed=seed)
@@ -86,11 +87,13 @@ def evaluate_checkpoint(
         "variant": model.variant,
         "split": split,
         "seed": payload.get("config", {}).get("seed"),
+        "sampling_seed": payload.get("config", {}).get("sampling_seed", payload.get("config", {}).get("seed")),
         "label_fraction": payload.get("config", {}).get("label_fraction"),
         **metrics,
         "iou_boot_ci_low": boot["ci_low"],
         "iou_boot_ci_high": boot["ci_high"],
         "n_rois": boot["n_rois"],
+        "confusion_matrices": acc.to_confusion_dict(),
     }
     return result, acc
 

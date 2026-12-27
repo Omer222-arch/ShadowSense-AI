@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 from rasterio.crs import CRS
 from rasterio.transform import from_origin
+from rasterio.warp import transform_bounds
 
 from shadowsense.data.loader import (
     CLEAR,
@@ -19,6 +20,7 @@ from shadowsense.data.loader import (
     THICK_CLOUD,
     THIN_CLOUD,
     load_patch,
+    read_geotiff,
     write_geotiff,
 )
 from shadowsense.data.registry import (
@@ -26,6 +28,7 @@ from shadowsense.data.registry import (
     compute_file_sha256,
     compute_manifest_digest,
     load_manifest,
+    nested_train_groups,
     save_manifest,
     verify_split_integrity,
 )
@@ -161,13 +164,29 @@ def generate_smoke_dataset(
     return df
 
 
-def audit_manifest(manifest_path: Path, db_path: Path | None = None, verify_checksums: bool = True) -> dict:
-    """Audit manifest invariants, raster readability, and label distributions."""
+def _row_bbox(row: Any) -> tuple[float, float, float, float]:
+    tf = json.loads(row.transform) if isinstance(row.transform, str) else list(row.transform)
+    shp = json.loads(row.shape) if isinstance(row.shape, str) else list(row.shape)
+    H, W = int(shp[-2]), int(shp[-1])
+    x0, y0 = float(tf[2]), float(tf[5])
+    x1, y1 = x0 + float(tf[0]) * W, y0 + float(tf[4]) * H
+    return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+
+
+def audit_manifest(
+    manifest_path: Path,
+    db_path: Path | None = None,
+    verify_checksums: bool = True,
+    seed: int = 42,
+) -> dict:
+    """Audit manifest invariants, spatial intersections, raster readability, and pixel budgets."""
     df = load_manifest(manifest_path, verify=True)
     verify_split_integrity(df)
 
     class_counts = {CLEAR: 0, THICK_CLOUD: 0, THIN_CLOUD: 0, SHADOW: 0, IGNORE: 0}
     missing_angles = 0
+    per_patch_counts: dict[str, dict[str, int]] = {}
+    bboxes_by_split: dict[str, list[tuple[str, str, tuple[float, float, float, float]]]] = {}
 
     for row in df.itertuples(index=False):
         if verify_checksums:
@@ -186,9 +205,29 @@ def audit_manifest(manifest_path: Path, db_path: Path | None = None, verify_chec
         )
         if not sample.sun_angle_valid:
             missing_angles += 1
+
+        patch_valid = 0
+        patch_shadow = 0
         if sample.label is not None:
             for code in class_counts:
                 class_counts[code] += int(np.sum(sample.label == code))
+            patch_valid = int(np.sum(sample.label != IGNORE))
+            patch_shadow = int(np.sum(sample.label == SHADOW))
+
+        patch_water = 0
+        w_uri = getattr(row, "water_mask_uri", None)
+        if w_uri and not pd.isna(w_uri) and Path(str(w_uri)).exists():
+            w_arr, _ = read_geotiff(str(w_uri))
+            patch_water = int(np.sum(w_arr[0] == 1))
+
+        per_patch_counts[str(row.patch_id)] = {
+            "valid_pixels": patch_valid,
+            "shadow_pixels": patch_shadow,
+            "water_pixels": patch_water,
+        }
+        bboxes_by_split.setdefault(str(row.split), []).append(
+            (str(row.patch_id), str(row.crs), _row_bbox(row))
+        )
 
     # Cross-split spatial footprint / identical (crs, transform, shape) check (Review p.3)
     spatial_keys = (
@@ -200,6 +239,55 @@ def audit_manifest(manifest_path: Path, db_path: Path | None = None, verify_chec
         raise ValueError(
             f"Identical spatial footprint (crs|transform|shape) found across splits: {leaking_footprints[:3]}"
         )
+
+    # Cross-split bounding-box intersection check in common WGS84 CRS (P0 Data contract, Audit p.5)
+    wgs84_bboxes_by_split: dict[str, list[tuple[str, tuple[float, float, float, float]]]] = {}
+    for s_name, entries in bboxes_by_split.items():
+        wgs84_list: list[tuple[str, tuple[float, float, float, float]]] = []
+        for pid, crs_str, bbox in entries:
+            try:
+                crs_obj = CRS.from_user_input(crs_str)
+                wgs_bbox = transform_bounds(crs_obj, CRS.from_epsg(4326), *bbox)
+                wgs84_list.append((pid, wgs_bbox))
+            except Exception:
+                wgs84_list.append((pid, bbox))
+        wgs84_bboxes_by_split[s_name] = wgs84_list
+
+    split_names = sorted(wgs84_bboxes_by_split.keys())
+    for i, s_a in enumerate(split_names):
+        for s_b in split_names[i + 1 :]:
+            for pid_a, (ax0, ay0, ax1, ay1) in wgs84_bboxes_by_split[s_a]:
+                for pid_b, (bx0, by0, bx1, by1) in wgs84_bboxes_by_split[s_b]:
+                    if (min(ax1, bx1) > max(ax0, bx0)) and (min(ay1, by1) > max(ay0, by0)):
+                        raise ValueError(
+                            f"Cross-split spatial footprint intersection detected between "
+                            f"{pid_a} ({s_a}) and {pid_b} ({s_b}) in common WGS84 frame"
+                        )
+
+    per_split_counts: dict[str, dict[str, int]] = {}
+    for split_name, sub_df in df.groupby("split"):
+        pids = sub_df["patch_id"].astype(str).tolist()
+        per_split_counts[str(split_name)] = {
+            "rois": int(sub_df["roi_id"].nunique()),
+            "patches": len(pids),
+            "valid_pixels": sum(per_patch_counts[p]["valid_pixels"] for p in pids),
+            "shadow_pixels": sum(per_patch_counts[p]["shadow_pixels"] for p in pids),
+            "water_pixels": sum(per_patch_counts[p]["water_pixels"] for p in pids),
+        }
+
+    nested_budgets: dict[str, dict[str, Any]] = {}
+    if "train" in df["split"].values:
+        for frac in (0.10, 0.25, 0.50, 1.0):
+            sel_ids = nested_train_groups(df, fraction=frac, seed=seed)
+            sub_df = df[df["patch_id"].astype(str).isin(sel_ids)]
+            nested_budgets[f"{int(round(frac * 100))}%"] = {
+                "fraction": frac,
+                "rois": int(sub_df["roi_id"].nunique()),
+                "patches": len(sel_ids),
+                "valid_pixels": sum(per_patch_counts[p]["valid_pixels"] for p in sel_ids),
+                "shadow_pixels": sum(per_patch_counts[p]["shadow_pixels"] for p in sel_ids),
+                "water_pixels": sum(per_patch_counts[p]["water_pixels"] for p in sel_ids),
+            }
 
     if db_path is not None:
         reg = ExperimentRegistry(db_path)
@@ -213,6 +301,8 @@ def audit_manifest(manifest_path: Path, db_path: Path | None = None, verify_chec
         "missing_or_invalid_angles": missing_angles,
         "valid_angle_rate": float((len(df) - missing_angles) / max(1, len(df))),
         "class_pixel_counts": {str(k): v for k, v in class_counts.items()},
+        "per_split_counts": per_split_counts,
+        "nested_train_budgets": nested_budgets,
     }
 
 

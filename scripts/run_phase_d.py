@@ -9,6 +9,13 @@ from typing import Any
 
 import yaml
 
+from shadowsense.data.registry import (
+    compute_dict_sha256,
+    compute_file_sha256,
+    compute_manifest_digest,
+    load_manifest,
+)
+
 try:
     from scripts.train import train_from_config
 except ModuleNotFoundError:
@@ -28,6 +35,7 @@ def _run_or_load(
     dice_weight: float | None = None,
     exp_prefix: str = "",
     overwrite: bool = False,
+    sampling_seed: int | None = None,
 ) -> dict[str, Any]:
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     if baseline_checkpoint is not None:
@@ -45,8 +53,21 @@ def _run_or_load(
     summary_path = output_dir / run_name / "summary.json"
     ckpt_path = output_dir / run_name / "best.pt"
     if not overwrite and summary_path.exists() and ckpt_path.exists():
-        print(f"[skip] {run_name} already exists at {summary_path}", flush=True)
-        return json.loads(summary_path.read_text(encoding="utf-8"))
+        cached = json.loads(summary_path.read_text(encoding="utf-8"))
+        expected_manifest_digest = compute_manifest_digest(load_manifest(manifest_path, verify=False))
+        expected_cfg_hash = compute_dict_sha256(cfg)
+        expected_base_sha = compute_file_sha256(baseline_checkpoint) if baseline_checkpoint is not None else ""
+        actual_ckpt_sha = compute_file_sha256(ckpt_path)
+        hashes_match = (
+            cached.get("manifest_digest") == expected_manifest_digest
+            and cached.get("config_hash") == expected_cfg_hash
+            and cached.get("checkpoint_sha256") == actual_ckpt_sha
+            and cached.get("baseline_checkpoint_sha256", "") == expected_base_sha
+        )
+        if hashes_match:
+            print(f"[skip] {run_name} verified at {summary_path}", flush=True)
+            return cached
+        print(f"[rerun] {run_name} hash mismatch; retraining for clean recovery", flush=True)
 
     return train_from_config(
         cfg=cfg,
@@ -55,6 +76,7 @@ def _run_or_load(
         fraction=fraction,
         output_dir=output_dir,
         db_path=db_path,
+        sampling_seed=sampling_seed,
     )
 
 
@@ -76,6 +98,7 @@ def main() -> None:
     parser.add_argument("--use-class-weights", action="store_true", help="Enable train-only inverse-frequency class weights.")
     parser.add_argument("--dice-weight", type=float, default=None, help="Optional soft Dice loss weight override.")
     parser.add_argument("--exp-prefix", type=str, default="", help="Optional prefix for experiment_name.")
+    parser.add_argument("--sampling-seed", type=int, default=None, help="Optional fixed ROI sampling seed separate from model seeds.")
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
@@ -105,6 +128,7 @@ def main() -> None:
                 dice_weight=args.dice_weight,
                 exp_prefix=args.exp_prefix,
                 overwrite=args.overwrite,
+                sampling_seed=args.sampling_seed,
             )
             summaries.append(b1_summary)
             b1_ckpt = Path(b1_summary["checkpoint_path"])

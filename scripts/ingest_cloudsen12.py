@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import rasterio
+from rasterio.windows import Window
 from tqdm import tqdm
 
 from shadowsense.data.cloudsen12 import (
@@ -77,7 +78,9 @@ def _ingest_one_record(
             with rasterio.open(s2_uri) as src:
                 raw_img = src.read()
                 crs = src.crs
-                transform = src.transform
+                crop_h = int(real_shape) if (real_shape is not None and real_shape > 0) else src.height
+                crop_w = int(real_shape) if (real_shape is not None and real_shape > 0) else src.width
+                transform = src.window_transform(Window(0, 0, crop_w, crop_h))
                 raw_nodata = src.nodata
 
             with rasterio.open(lbl_uri) as lsrc:

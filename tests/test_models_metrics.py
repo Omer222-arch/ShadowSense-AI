@@ -198,3 +198,55 @@ def test_support_only_shuffled_cloud_and_clear_water_retention() -> None:
     assert m["water_fp_rate"] == pytest.approx(0.25)
     assert m["clear_water_retention"] == pytest.approx(0.75)
 
+
+def test_water_metrics_audit_cases() -> None:
+    """P0 Evaluation unit tests (Audit p.5 & shadowsense_water_audit.py)."""
+    from shadowsense.data.loader import THICK_CLOUD, THIN_CLOUD
+
+    # 1. All-cloud prediction over clear water -> 0.0 true retention, 1.0 lost to cloud
+    acc_cloud = ConfusionAccumulator()
+    t = np.zeros((1, 100), dtype=np.uint8)
+    w = np.ones((1, 100), dtype=bool)
+    p_all_cloud = np.full((1, 100), THICK_CLOUD, dtype=np.uint8)
+    acc_cloud.update(p_all_cloud, t, roi_id="r1", water_mask=w)
+    mc = acc_cloud.compute()
+    assert mc["clear_water_retention"] == pytest.approx(0.0)
+    assert mc["clear_water_lost_to_cloud"] == pytest.approx(1.0)
+    assert mc["water_fp_rate"] == pytest.approx(0.0)
+
+    # 2. Mixed 60 clear + 30 cloud + 10 shadow example from Audit p.3
+    acc_ex = ConfusionAccumulator()
+    p_ex = np.array([[CLEAR] * 60 + [THIN_CLOUD] * 30 + [SHADOW] * 10], dtype=np.uint8)
+    acc_ex.update(p_ex, t, roi_id="r1", water_mask=w)
+    me = acc_ex.compute()
+    assert me["clear_water_retention"] == pytest.approx(0.6)
+    assert me["clear_water_lost_to_shadow"] == pytest.approx(0.1)
+    assert me["clear_water_lost_to_cloud"] == pytest.approx(0.3)
+
+    # 3. No water pixels -> undefined (None) rates
+    acc_nowat = ConfusionAccumulator()
+    acc_nowat.update(p_ex, t, roi_id="r1", water_mask=np.zeros((1, 100), dtype=bool))
+    mn = acc_nowat.compute()
+    assert mn["clear_water_retention"] is None
+    assert mn["water_fp_rate"] is None
+
+    # 4. True shadow on water + IGNORE labels + invalid predictions counted cleanly
+    acc_mix = ConfusionAccumulator()
+    t_mix = np.array([[CLEAR, SHADOW, IGNORE, THIN_CLOUD]], dtype=np.uint8)
+    p_mix = np.array([[SHADOW, SHADOW, IGNORE, CLEAR]], dtype=np.uint8)
+    w_mix = np.array([[True, True, True, True]])
+    acc_mix.update(p_mix, t_mix, roi_id="r1", water_mask=w_mix)
+    mm = acc_mix.compute()
+    assert mm["water_valid_pixels"] == 3
+    assert mm["reference_clear_water"] == 1
+    assert mm["reference_nonshadow_water"] == 2
+    assert mm["shadow_false_positive_rate_on_water"] == pytest.approx(0.5)
+
+    acc_inv = ConfusionAccumulator()
+    t_inv = np.array([[CLEAR, CLEAR]], dtype=np.uint8)
+    p_inv = np.array([[CLEAR, 255]], dtype=np.uint8)  # Invalid prediction 255 on valid target
+    acc_inv.update(p_inv, t_inv, roi_id="r1", water_mask=np.array([[True, True]]))
+    mi = acc_inv.compute()
+    assert mi["invalid_predictions"] == 1
+    assert mi["valid_pixels"] == 1
+
