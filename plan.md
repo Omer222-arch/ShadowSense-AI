@@ -1,7 +1,7 @@
 # ShadowSense AI — Project Status, Roadmap & Sentinel-2 Data Guide
 
 > **Last audited:** 2026-12-26 (`ShadowSense_AI_Engineering_Review.pdf` & `ShadowSense_AI_Build_Audit.pdf`)  
-> **Verification baseline:** `pytest -v` (`29 passed, 0 failed`) + `docs/shadowsense_water_audit.py` (`6 tests OK`).  
+> **Verification baseline:** `pytest -v` (`30 passed, 0 failed`) + `docs/shadowsense_water_audit.py` (`6 tests OK`).  
 > **Documentation:** [HOW_IT_WORKS.md](HOW_IT_WORKS.md) | [RESEARCH_AND_EVALUATION_DOSSIER.md](RESEARCH_AND_EVALUATION_DOSSIER.md) | [Audit Verification](research/pdf_compliance_verification.md) | [requirements.lock](requirements.lock)
 
 ---
@@ -12,7 +12,7 @@
 | :--- | :--- | :--- | :--- |
 | **Core Python Package (`src/shadowsense/`)** | Complete (Audit-Hardened) | 100% | Bounded-memory streaming `prior_with_support`, support-aware NaN-safe `ShadowFusion`, exact 4×4 `compute_water_report`, cross-UTM WGS84 bbox/hash checks, `Window` TACO unpadding, `block_shuffle_cloud_map`, path confinement. |
 | **CLI Scripts (`scripts/`)** | Complete | 100% | `ingest_cloudsen12.py`, `audit.py`, `train.py`, `evaluate.py`, `export.py`, `run_phase_d.py`, `run_audit_p1.py`, `profile_cpu.py`, `context_experiment.py`, `generate_figures.py`, `demo.py` verified. |
-| **Automated Test Suite (`tests/`)** | Passing | 29 / 29 | §9 invariants + Review physics/357-shift/NaN-safety/security + Build Audit 4×4 water/cross-UTM/SCL tests (`pytest -v` + `6` tests in `shadowsense_water_audit.py`). |
+| **Automated Test Suite (`tests/`)** | Passing | 30 / 30 | §9 invariants + Review physics/357-shift/NaN-safety/security + Build Audit 4×4 water/cross-UTM/SCL/clean-dir rebuild tests (`pytest -v` + `6` tests in `shadowsense_water_audit.py`). |
 | **Local Service & UI (`api/`, `dashboard/`)** | Complete (Prototype) | 100% | FastAPI §6 endpoints (returning shape, transform, product, context coverage, checksum) and Streamlit §8 inspection dashboard (with `support` & `clear_water_retention`). |
 | **Synthetic Smoke Pipeline (`artifacts/`)** | Complete | 100% | 16 synthetic 128×128 patches (`data_cache/smoke`), `B1` & `B4` smoke checkpoints, `registry.db`, and GeoTIFF exports generated. |
 | **Real Dataset Ingestion (CloudSEN12+)** | **Complete (509 & 2000 Subsets)** | 100% | **250 `509×509` patches** (50 ROIs, `494.46 MB`) in `manifests/cloudsen12_l2a_manifest.parquet` + **26 `2,000×2,000` scenes** (`104M` px, 26 ROIs) in `manifests/cloudsen12_l2a_2000_manifest.parquet`. |
@@ -62,12 +62,11 @@
 - [x] **External Baselines (`B0_sen2cor_scl` & `external_unetmobv2_v2`)**: Audited with native `SCL∈{0,1}→IGNORE` (`0.1659` val / `0.1827` test at `509×509`, `91.70%/98.41%` CWR; `0.1079` val / `0.0056` test at `2,000×2,000`, `92.58%/96.71%` CWR) and non-independent `unetmobv2_v2` reference (`0.6732`/`0.6390` at `509px`, `0.6599`/`0.7171` at `2,000px`).
 - [x] **Locked Test Evaluation**: Executed `scripts/evaluate.py --split test`, `scripts/eval_external_baselines.py --split test`, and `scripts/context_experiment.py --eval-split test` once after locking `val` protocol (`locked_test_509_w05.json`, `locked_test_509_b0.json`, `locked_test_2000_b0.json`, `locked_test_2000_context_oof.json`).
 
-### Phase E — Cleanup, Docs & Publication — **IN PROGRESS**
 ### Phase E — Cleanup, Docs & Publication — **COMPLETE (Post-Audit)**
 - [x] Fix minor doc/CLI mismatch in `README.md` (`scripts/evaluate.py` uses `--checkpoints`, whereas `README.md` example previously showed `--models`).
 - [x] Add `scripts/run_phase_d.py` (with hash-verified atomic resume + `--sampling-seed` separation), `scripts/run_audit_p1.py`, `scripts/eval_external_baselines.py`, `scripts/generate_figures.py`, `scripts/demo.py`, and pinned `requirements.lock` (`80` packages).
-- [x] Update `README.md`, `RESEARCH_AND_EVALUATION_DOSSIER.md`, `HOW_IT_WORKS.md`, `plan.md`, and `research/pdf_compliance_verification.md` with exact 4×4 water retention, P0/P1/P2 audit fixes, leak-free `selection_split="val"` 2k OOF results, and honest negative-control findings.
-- [x] Reproduce Phase E figures (`artifacts/figures/fig1..fig4.png`), pixel/budget tables (`budget_counts.json`), dual-side `B1` vs `B3` walkthrough demo (`demo_b1_vs_b3_509.png`: `+16,886` recovered water / `-16,342` lost shadow on `ROI_05145`), and workshop manuscript draft ([research/manuscript_draft.md](research/manuscript_draft.md)).
+- [x] Update `README.md`, `RESEARCH_AND_EVALUATION_DOSSIER.md`, `HOW_IT_WORKS.md`, `plan.md`, and `research/pdf_compliance_verification.md` with exact 4×4 water retention, P0/P1/P2 audit fixes, seed-separated `sampling_seed=42` (`42/43/44`) results, cropped-source-cloud `P1` evidence, leak-free `selection_split="val"` 2k OOF results, and honest negative-control findings.
+- [x] Reproduce Phase E figures (`artifacts/figures/fig1..fig6.png`), fresh `25`-ROI confirmatory holdout (`fresh_holdout_25rois_eval.json`: `B3` `48.68%` CWR / `0.2656` IoU vs `B1_matched` `3.02%` / `0.2349`), `100 m` `E06` discretization sweep (`0.3688` IoU), pixel/budget tables (`budget_counts.json`), dual-side `B1` vs `B3` demo (`demo_b1_vs_b3_509.png`), and workshop manuscript draft ([research/manuscript_draft.md](research/manuscript_draft.md)).
 - [ ] *(External GPU / Data Scale Follow-up)* Scale `2,000×2,000` scenes (40+ ROIs) & multi-seed OOF sweeps on GPU, or pretrain a verified 6-band SSL encoder (`E02`).
 
 ---

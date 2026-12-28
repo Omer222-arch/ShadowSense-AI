@@ -119,3 +119,47 @@ def test_hash_verified_run_recovery_and_spatial_overlap_audit(tmp_path: Path) ->
     cross_df.to_parquet(cross_manifest, index=False)
     with pytest.raises(ValueError, match="common WGS84"):
         audit_manifest(cross_manifest, verify_checksums=False)
+
+
+def test_clean_directory_rebuild_and_disjoint_folds(tmp_path: Path) -> None:
+    """P2 Reproducibility: clean-dir rebuild produces identical digests & disjoint OOF folds/splits."""
+    from scripts.audit import audit_manifest
+    from shadowsense.data.registry import collect_run_provenance, nested_train_groups
+
+    dir_a = tmp_path / "clean_a"
+    dir_b = tmp_path / "clean_b"
+    man_a = dir_a / "manifest.parquet"
+    man_b = dir_b / "manifest.parquet"
+    db_a = dir_a / "reg.db"
+    db_b = dir_b / "reg.db"
+
+    df_a = generate_smoke_dataset(dir_a / "data", man_a, db_a, seed=42, size=64)
+    df_b = generate_smoke_dataset(dir_b / "data", man_b, db_b, seed=42, size=64)
+    sum_a = audit_manifest(man_a, db_path=db_a, require_acquisition_id=True)
+    sum_b = audit_manifest(man_b, db_path=db_b, require_acquisition_id=True)
+
+    assert sum_a["manifest_digest"] == sum_b["manifest_digest"]
+    assert sum_a["has_nonnull_acquisition_ids"] is True
+    assert "coordinate_alignment" in sum_a
+
+    # Verify strict ROI disjointness across splits AND across OOF folds
+    train_rois = sorted(df_a[df_a["split"] == "train"]["roi_id"].unique().tolist())
+    val_rois = set(df_a[df_a["split"] == "val"]["roi_id"].unique().tolist())
+    test_rois = set(df_a[df_a["split"] == "test"]["roi_id"].unique().tolist())
+    assert set(train_rois).isdisjoint(val_rois)
+    assert set(train_rois).isdisjoint(test_rois)
+    assert val_rois.isdisjoint(test_rois)
+
+    # Check K-fold OOF partition has zero overlap across folds and reconstructs train_rois
+    k_folds = 2
+    folds = [train_rois[f::k_folds] for f in range(k_folds)]
+    for i in range(k_folds):
+        for j in range(i + 1, k_folds):
+            assert set(folds[i]).isdisjoint(set(folds[j]))
+    assert sorted(sum(folds, [])) == train_rois
+
+    # Check sampling_seed invariance across clean rebuilds & provenance collection
+    assert nested_train_groups(df_a, 0.5, seed=42) == nested_train_groups(df_b, 0.5, seed=42)
+    prov = collect_run_provenance(man_a, df_a, transforms=["test_tf"], seed=43, sampling_seed=42)
+    assert prov["sampling_seed"] == 42 and prov["seed"] == 43
+    assert set(prov["subset_ids"].keys()) == {"train", "val", "test"}

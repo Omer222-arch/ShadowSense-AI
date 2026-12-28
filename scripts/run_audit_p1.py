@@ -16,7 +16,7 @@ import pandas as pd
 import torch
 
 from shadowsense.data.loader import CLEAR, IGNORE, SHADOW, load_patch, normalize_bands, read_geotiff
-from shadowsense.data.registry import compute_file_sha256, load_manifest
+from shadowsense.data.registry import collect_run_provenance, compute_file_sha256, load_manifest
 from shadowsense.evaluation.bootstrap import paired_roi_bootstrap
 from shadowsense.evaluation.metrics import ConfusionAccumulator
 from shadowsense.geometry.projection import prior_batch, shuffle_cloud_map
@@ -328,10 +328,81 @@ def run_p1_suite(
             }
         )
 
+    # --- 4. Deliberately cropped source-cloud fallback experiment (Audit P1, p.5) ---
+    # Compare intact 509x509 context vs central 256x256 and 128x128 crops on the identical central 128x128 target core
+    cropped_source_cloud_checks: list[dict[str, Any]] = []
+    b1_s42, p_s42 = load_model_from_checkpoint(runs_dir / f"{prefix}baseline_unet_b1_{fraction_tag}_s{seeds[0]}" / "best.pt", device="cpu")
+    b3_s42, _ = load_model_from_checkpoint(runs_dir / f"{prefix}hard_geometry_b3_{fraction_tag}_s{seeds[0]}" / "best.pt", device="cpu")
+    b4_s42, _ = load_model_from_checkpoint(runs_dir / f"{prefix}hybrid_soft_residual_b4_{fraction_tag}_s{seeds[0]}" / "best.pt", device="cpu")
+    norm42 = p_s42.get("norm_stats", {})
+    m42, st42, sc42 = norm42.get("mean"), norm42.get("std"), float(norm42.get("radiometric_scale", 10000.0))
+
+    cloud_shadow_items = [
+        it for it in test_items if int(np.sum(it["sample"].label == SHADOW)) > 2000
+    ][:10]
+    with torch.no_grad():
+        for ctx_size in (509, 256, 128):
+            acc_cb1 = ConfusionAccumulator()
+            acc_cb3 = ConfusionAccumulator()
+            acc_cb4 = ConfusionAccumulator()
+            sup_vals: list[float] = []
+            zero_sup_fracs: list[float] = []
+            max_zero_sup_diff = 0.0
+            for it in cloud_shadow_items:
+                s = it["sample"]
+                H, W = s.label.shape
+                r0_c, c0_c = (H - ctx_size) // 2, (W - ctx_size) // 2
+                r1_c, c1_c = r0_c + ctx_size, c0_c + ctx_size
+                core = 128
+                off = (ctx_size - core) // 2
+                t_sl = (slice(r0_c + off, r0_c + off + core), slice(c0_c + off, c0_c + off + core))
+                c_sl = (slice(off, off + core), slice(off, off + core))
+
+                img_crop = normalize_bands(s.image[:, r0_c:r1_c, c0_c:c1_c], mean=m42, std=st42, radiometric_scale=sc42, valid_mask=s.valid_mask[r0_c:r1_c, c0_c:c1_c])
+                vm_crop = s.valid_mask[r0_c:r1_c, c0_c:c1_c][np.newaxis, :, :]
+                img_t = torch.from_numpy(img_crop).unsqueeze(0)
+                o1 = b1_s42(img_t)["logits"]
+                o3 = b3_s42(img_t, sun_azimuth=[s.sun_azimuth], sun_zenith=[s.sun_zenith], valid_masks=vm_crop)
+                o4 = b4_s42(img_t, sun_azimuth=[s.sun_azimuth], sun_zenith=[s.sun_zenith], valid_masks=vm_crop)
+
+                p1_core = torch.argmax(o1[0, :, c_sl[0], c_sl[1]], dim=0).numpy().astype(np.uint8)
+                p3_core = torch.argmax(o3["logits"][0, :, c_sl[0], c_sl[1]], dim=0).numpy().astype(np.uint8)
+                p4_core = torch.argmax(o4["logits"][0, :, c_sl[0], c_sl[1]], dim=0).numpy().astype(np.uint8)
+                lbl_core = s.label[t_sl[0], t_sl[1]]
+                wm_core = it["water_mask"][t_sl[0], t_sl[1]] if it["water_mask"] is not None else None
+                acc_cb1.update(p1_core, lbl_core, roi_id=s.roi_id, water_mask=wm_core)
+                acc_cb3.update(p3_core, lbl_core, roi_id=s.roi_id, water_mask=wm_core)
+                acc_cb4.update(p4_core, lbl_core, roi_id=s.roi_id, water_mask=wm_core)
+
+                sup_core = o4["support"][0, 0, c_sl[0], c_sl[1]]
+                sup_vals.append(float(sup_core.mean().item()))
+                zmask = sup_core <= 0.0
+                zero_sup_fracs.append(float(zmask.float().mean().item()))
+                if torch.any(zmask):
+                    d3 = torch.max(torch.abs(o1[0, 3, c_sl[0], c_sl[1]][zmask] - o3["logits"][0, 3, c_sl[0], c_sl[1]][zmask])).item()
+                    d4 = torch.max(torch.abs(o1[0, 3, c_sl[0], c_sl[1]][zmask] - o4["logits"][0, 3, c_sl[0], c_sl[1]][zmask])).item()
+                    max_zero_sup_diff = max(max_zero_sup_diff, float(d3), float(d4))
+
+            cropped_source_cloud_checks.append(
+                {
+                    "source_size": ctx_size,
+                    "target_core_size": 128,
+                    "n_patches": len(cloud_shadow_items),
+                    "mean_support": float(np.mean(sup_vals)) if sup_vals else 0.0,
+                    "mean_zero_support_fraction": float(np.mean(zero_sup_fracs)) if zero_sup_fracs else 0.0,
+                    "max_abs_diff_zero_support": max_zero_sup_diff,
+                    "B1_unet": {k: v for k, v in acc_cb1.compute().items() if k != "confusion_matrices"},
+                    "B3_hard_geometry": {k: v for k, v in acc_cb3.compute().items() if k != "confusion_matrices"},
+                    "B4_soft_residual": {k: v for k, v in acc_cb4.compute().items() if k != "confusion_matrices"},
+                }
+            )
+
     return {
+        "provenance": collect_run_provenance(manifest_path, df, transforms=norm42, seed=seeds[0]),
         "fallback_checks": fallback_checks,
         "isolation_results": isolation_results,
         "b4_diagnostics": b4_diagnostics,
+        "cropped_source_cloud_checks": cropped_source_cloud_checks,
     }
 
 

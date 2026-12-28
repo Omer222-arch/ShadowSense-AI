@@ -46,6 +46,8 @@ def _run_or_load(
         cfg["use_class_weights"] = bool(use_class_weights)
     if dice_weight is not None:
         cfg["dice_weight"] = float(dice_weight)
+    if sampling_seed is not None:
+        cfg["sampling_seed"] = int(sampling_seed)
     if exp_prefix:
         cfg["experiment_name"] = f"{exp_prefix}_{cfg.get('experiment_name', cfg['variant'])}"
 
@@ -149,6 +151,7 @@ def main() -> None:
                     dice_weight=args.dice_weight,
                     exp_prefix=args.exp_prefix,
                     overwrite=args.overwrite,
+                    sampling_seed=args.sampling_seed,
                 )
                 summaries.append(s)
 

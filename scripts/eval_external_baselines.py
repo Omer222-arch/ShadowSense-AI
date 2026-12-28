@@ -14,7 +14,7 @@ import rasterio
 from tqdm import tqdm
 
 from shadowsense.data.loader import CLEAR, IGNORE, SHADOW, THICK_CLOUD, THIN_CLOUD, load_patch, read_geotiff
-from shadowsense.data.registry import load_manifest
+from shadowsense.data.registry import collect_run_provenance, load_manifest
 from shadowsense.evaluation.bootstrap import roi_bootstrap_ci
 from shadowsense.evaluation.metrics import ConfusionAccumulator
 
@@ -45,6 +45,7 @@ def evaluate_external_on_manifest(
     workers: int = 8,
     n_bootstrap: int = 500,
     seed: int = 42,
+    save_overlay_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Stream Sen2Cor SCL and UNetMobV2-v2 from cloudsen12-extra and score against manifest labels."""
     import tacoreader.v1 as tacoreader
@@ -92,6 +93,16 @@ def evaluate_external_on_manifest(
             scl_hist = {str(int(k)): int(v) for k, v in zip(u_vals, u_cnts)}
             scl_pred = map_sen2cor_scl_to_shadowsense(scl_raw)
             scl_pred[~sample.valid_mask] = IGNORE
+            if save_overlay_dir is not None:
+                save_overlay_dir.mkdir(parents=True, exist_ok=True)
+                rgb = np.stack([sample.image[2], sample.image[1], sample.image[0]], axis=-1)
+                np.savez_compressed(
+                    save_overlay_dir / f"{pid}_sen2cor_overlay.npz",
+                    rgb=rgb.astype(np.float32),
+                    label=sample.label.astype(np.uint8),
+                    scl_pred=scl_pred.astype(np.uint8),
+                    scl_raw=scl_raw.astype(np.uint8),
+                )
 
         mob_m = ex_s[ex_s["tortilla:id"] == "cloudmask_unetmobv2_v2"]
         if not mob_m.empty:
@@ -159,6 +170,12 @@ def evaluate_external_on_manifest(
         "confusion_matrices": acc_unetmob.to_confusion_dict(),
     }
     return {
+        "provenance": collect_run_provenance(
+            manifest_path,
+            df,
+            transforms=["map_sen2cor_scl_to_shadowsense(0,1->IGNORE, 3->SHADOW, 8|9->THICK, 10->THIN)"],
+            seed=seed,
+        ),
         "manifest": str(manifest_path),
         "split": split,
         "missing": missing,
@@ -171,10 +188,13 @@ def main() -> None:
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--split", type=str, default="val", choices=["val", "test"])
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--save-overlay-dir", type=Path, default=None)
     parser.add_argument("--output", type=Path, default=Path("artifacts/cloudsen12_eval/external_b0_val.json"))
     args = parser.parse_args()
 
-    payload = evaluate_external_on_manifest(args.manifest, split=args.split, workers=args.workers)
+    payload = evaluate_external_on_manifest(
+        args.manifest, split=args.split, workers=args.workers, save_overlay_dir=args.save_overlay_dir
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(json.dumps(payload, indent=2))

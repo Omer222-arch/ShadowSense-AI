@@ -12,7 +12,12 @@ import pandas as pd
 import torch
 
 from shadowsense.data.loader import IGNORE, load_patch, normalize_bands, read_geotiff
-from shadowsense.data.registry import compute_dict_sha256, compute_file_sha256, load_manifest
+from shadowsense.data.registry import (
+    collect_run_provenance,
+    compute_dict_sha256,
+    compute_file_sha256,
+    load_manifest,
+)
 from shadowsense.evaluation.bootstrap import paired_roi_bootstrap, roi_bootstrap_ci
 from shadowsense.evaluation.metrics import ConfusionAccumulator
 from shadowsense.inference import load_model_from_checkpoint
@@ -146,7 +151,21 @@ def main() -> None:
                 }
             )
 
-    payload = {"results": results, "paired_comparisons": paired_comparisons}
+    transforms_log = [
+        {"norm_stats": res.get("norm_stats", payload.get("norm_stats", {}))}
+        for res, payload in [(r, load_model_from_checkpoint(Path(r["checkpoint"]), device="cpu")[1]) for r in results[:1]]
+    ] if results else []
+    payload = {
+        "provenance": collect_run_provenance(
+            args.manifest,
+            df,
+            transforms=transforms_log,
+            seed=args.seed,
+            sampling_seed=results[0].get("sampling_seed") if results else None,
+        ),
+        "results": results,
+        "paired_comparisons": paired_comparisons,
+    }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     pd.DataFrame(results).to_csv(args.output.with_suffix(".csv"), index=False)

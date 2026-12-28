@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import subprocess
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -59,11 +60,17 @@ def compute_dict_sha256(payload: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def verify_split_integrity(df: pd.DataFrame) -> None:
+def verify_split_integrity(df: pd.DataFrame, require_acquisition_id: bool = False) -> None:
     """Enforce split invariants: unique patch_id, valid splits, and no ROI/acquisition overlap."""
     missing = [col for col in REQUIRED_MANIFEST_COLUMNS if col not in df.columns]
     if missing:
         raise ValueError(f"Manifest missing required columns: {missing}")
+
+    if require_acquisition_id:
+        if "acquisition_id" not in df.columns:
+            raise ValueError("Manifest missing required 'acquisition_id' column.")
+        if df["acquisition_id"].isna().any() or (df["acquisition_id"].astype(str).str.strip() == "").any():
+            raise ValueError("Manifest contains null or empty 'acquisition_id' entries.")
 
     if df["patch_id"].duplicated().any():
         dups = df.loc[df["patch_id"].duplicated(), "patch_id"].tolist()
@@ -113,6 +120,48 @@ def compute_manifest_digest(df: pd.DataFrame) -> str:
         for r in df.itertuples(index=False)
     )
     return compute_dict_sha256(records)
+
+
+def get_git_revision(repo_root: str | Path = ".") -> str:
+    """Return current git HEAD SHA if inside a git worktree, else 'unknown'."""
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo_root),
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        )
+        return out.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def collect_run_provenance(
+    manifest_path: Path | str,
+    df: pd.DataFrame,
+    transforms: Any = None,
+    seed: int | None = None,
+    sampling_seed: int | None = None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Collect audit provenance: code revision, manifest hash, transforms, and subset ROI IDs (P2)."""
+    subset_ids = {
+        str(split_name): sorted(sub["roi_id"].astype(str).unique().tolist())
+        for split_name, sub in df.groupby("split")
+    }
+    prov: dict[str, Any] = {
+        "code_revision": get_git_revision(),
+        "manifest_path": str(manifest_path),
+        "manifest_digest": compute_manifest_digest(df),
+        "subset_ids": subset_ids,
+        "transforms": transforms if transforms is not None else [],
+        "seed": seed,
+        "sampling_seed": sampling_seed,
+    }
+    if extra:
+        prov.update(extra)
+    return prov
 
 
 def load_manifest(path: str | Path, verify: bool = True) -> pd.DataFrame:

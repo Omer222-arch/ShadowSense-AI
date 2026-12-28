@@ -602,7 +602,10 @@ def main() -> None:
 
     payload: dict[str, Any] = {"synthetic": run_synthetic_source_availability()}
     if args.manifest is not None and args.baseline_checkpoint is not None:
-        payload["real_context_study"] = run_real_context_study(
+        from shadowsense.data.registry import collect_run_provenance, load_manifest
+
+        ctx_df = load_manifest(args.manifest, verify=False)
+        rcs = run_real_context_study(
             manifest_path=args.manifest,
             baseline_checkpoint=args.baseline_checkpoint,
             eval_split=args.eval_split,
@@ -611,6 +614,14 @@ def main() -> None:
             use_class_weights=not args.no_class_weights,
             dice_weight=args.dice_weight,
         )
+        rcs["provenance"] = collect_run_provenance(
+            args.manifest,
+            ctx_df,
+            transforms=["central_target_crop", f"target_size={rcs.get('target_size')}", "dice_weight"],
+            seed=42,
+            sampling_seed=42,
+        )
+        payload["real_context_study"] = rcs
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(payload, indent=2), encoding="utf-8")

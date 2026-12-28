@@ -11,8 +11,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-from shadowsense.data.loader import load_patch, normalize_bands, read_geotiff
-from shadowsense.data.registry import load_manifest
+from shadowsense.data.loader import SHADOW, load_patch, normalize_bands, read_geotiff
+from shadowsense.data.registry import collect_run_provenance, load_manifest
 from shadowsense.evaluation.metrics import ConfusionAccumulator
 from shadowsense.geometry.projection import prior_with_support
 from shadowsense.inference import load_model_from_checkpoint
@@ -22,8 +22,9 @@ def evaluate_height_configs(
     checkpoint_path: Path,
     manifest_path: Path,
     split: str = "val",
+    b3_mode: bool = False,
 ) -> dict[str, Any]:
-    """Compare sparse vs dense height grids, bounds, and max vs mean vs weighted aggregation."""
+    """Compare sparse vs dense (down to 100 m) height grids, bounds, and max vs mean vs weighted aggregation."""
     df = load_manifest(manifest_path, verify=True)
     sub = df[df["split"] == split].reset_index(drop=True)
     model, payload = load_model_from_checkpoint(checkpoint_path, device="cpu")
@@ -77,7 +78,8 @@ def evaluate_height_configs(
         ("low_0.5_4km_8pts_max", [float(h) for h in range(500, 4500, 500)], "max"),
         ("sparse_0.5_8km_4pts_max", [1000.0, 3000.0, 5000.0, 8000.0], "max"),
         ("default_0.5_8km_16pts_max", [float(h) for h in range(500, 8500, 500)], "max"),
-        ("dense_0.5_8km_31pts_max", [float(h) for h in range(500, 8250, 250)], "max"),
+        ("dense_0.5_8km_31pts_250m_max", [float(h) for h in range(500, 8250, 250)], "max"),
+        ("fine_0.5_8km_76pts_100m_max", [float(h) for h in range(500, 8100, 100)], "max"),
         ("wide_0.5_12km_24pts_max", [float(h) for h in range(500, 12500, 500)], "max"),
         ("default_0.5_8km_16pts_mean", [float(h) for h in range(500, 8500, 500)], "mean"),
         ("default_0.5_8km_16pts_weighted", [float(h) for h in range(500, 8500, 500)], "weighted"),
@@ -107,16 +109,27 @@ def evaluate_height_configs(
                     s_np = np.zeros((H, W), dtype=np.float32)
                     av_np = np.zeros((1, 1, H, W), dtype=np.float32)
 
-                out = model(
-                    it["img_t"],
-                    precomputed_prior=torch.from_numpy(p_np[np.newaxis, np.newaxis, ...]),
-                    precomputed_support=torch.from_numpy(s_np[np.newaxis, np.newaxis, ...]),
-                    precomputed_available=torch.from_numpy(av_np),
-                    precomputed_baseline_logits=it["baseline_logits"],
-                )
-                pred = torch.argmax(out["logits"][0], dim=0).numpy().astype(np.uint8)
+                if b3_mode:
+                    lg = it["baseline_logits"].clone()
+                    av_ok = av_np[0, 0] > 0.5
+                    sup_ok = s_np > 0.0
+                    keep = (p_np > 0.1) | (~(av_ok & sup_ok))
+                    penalty = torch.from_numpy((~keep).astype(np.float32)) * 1e4
+                    lg[0, SHADOW] = lg[0, SHADOW] - penalty
+                    pred = torch.argmax(lg[0], dim=0).numpy().astype(np.uint8)
+                else:
+                    out = model(
+                        it["img_t"],
+                        precomputed_prior=torch.from_numpy(p_np[np.newaxis, np.newaxis, ...]),
+                        precomputed_support=torch.from_numpy(s_np[np.newaxis, np.newaxis, ...]),
+                        precomputed_available=torch.from_numpy(av_np),
+                        precomputed_baseline_logits=it["baseline_logits"],
+                    )
+                    pred = torch.argmax(out["logits"][0], dim=0).numpy().astype(np.uint8)
                 acc.update(pred, it["label"], roi_id=it["roi_id"], water_mask=it["water"])
 
+        res_entry = acc.compute()
+        res_entry.pop("confusion_matrices", None)
         results.append(
             {
                 "sweep": name,
@@ -125,11 +138,17 @@ def evaluate_height_configs(
                 "max_h_m": max(heights),
                 "combine": combine,
                 "mean_support": float(np.mean(sup_list)) if sup_list else 0.0,
-                **acc.compute(),
+                **res_entry,
             }
         )
 
-    return {"checkpoint": str(checkpoint_path), "split": split, "sweeps": results}
+    return {
+        "provenance": collect_run_provenance(manifest_path, df, transforms=norm_stats, seed=payload.get("config", {}).get("seed")),
+        "variant": "B3_hard_geometry" if b3_mode else model.variant,
+        "checkpoint": str(checkpoint_path),
+        "split": split,
+        "sweeps": results,
+    }
 
 
 def main() -> None:
@@ -137,10 +156,13 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--split", type=str, default="val", choices=["val", "test"])
+    parser.add_argument("--b3-checkpoint", type=Path, default=None, help="Optional B3/B1 checkpoint for B3 height-step sweep.")
     parser.add_argument("--output", type=Path, default=Path("artifacts/cloudsen12_eval/e06_height_sensitivity.json"))
     args = parser.parse_args()
 
-    payload = evaluate_height_configs(args.checkpoint, args.manifest, split=args.split)
+    payload = evaluate_height_configs(args.checkpoint, args.manifest, split=args.split, b3_mode=False)
+    if args.b3_checkpoint is not None:
+        payload["b3_sweeps"] = evaluate_height_configs(args.b3_checkpoint, args.manifest, split=args.split, b3_mode=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(json.dumps(payload, indent=2))

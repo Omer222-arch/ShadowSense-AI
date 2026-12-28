@@ -178,10 +178,11 @@ def audit_manifest(
     db_path: Path | None = None,
     verify_checksums: bool = True,
     seed: int = 42,
+    require_acquisition_id: bool = False,
 ) -> dict:
     """Audit manifest invariants, spatial intersections, raster readability, and pixel budgets."""
     df = load_manifest(manifest_path, verify=True)
-    verify_split_integrity(df)
+    verify_split_integrity(df, require_acquisition_id=require_acquisition_id)
 
     class_counts = {CLEAR: 0, THICK_CLOUD: 0, THIN_CLOUD: 0, SHADOW: 0, IGNORE: 0}
     missing_angles = 0
@@ -293,11 +294,28 @@ def audit_manifest(
         reg = ExperimentRegistry(db_path)
         reg.sync_manifest(df)
 
+    first_row = next(df.itertuples(index=False))
+    first_bbox = _row_bbox(first_row)
+    try:
+        first_wgs = list(transform_bounds(CRS.from_user_input(str(first_row.crs)), CRS.from_epsg(4326), *first_bbox))
+    except Exception:
+        first_wgs = list(first_bbox)
+
     return {
         "num_patches": len(df),
         "num_rois": int(df["roi_id"].nunique()),
         "splits": df["split"].value_counts().to_dict(),
         "manifest_digest": compute_manifest_digest(df),
+        "has_nonnull_acquisition_ids": bool(
+            "acquisition_id" in df.columns and not df["acquisition_id"].isna().any()
+        ),
+        "coordinate_alignment": {
+            "sample_patch_id": str(first_row.patch_id),
+            "crs": str(first_row.crs),
+            "transform": json.loads(first_row.transform) if isinstance(first_row.transform, str) else list(first_row.transform),
+            "shape": json.loads(first_row.shape) if isinstance(first_row.shape, str) else list(first_row.shape),
+            "wgs84_bounds": first_wgs,
+        },
         "missing_or_invalid_angles": missing_angles,
         "valid_angle_rate": float((len(df) - missing_angles) / max(1, len(df))),
         "class_pixel_counts": {str(k): v for k, v in class_counts.items()},
@@ -314,6 +332,7 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, default=Path("data_cache/smoke"))
     parser.add_argument("--size", type=int, default=128)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--require-acquisition-id", action="store_true")
     args = parser.parse_args()
 
     if args.generate_smoke:
@@ -325,7 +344,7 @@ def main() -> None:
             size=args.size,
         )
 
-    summary = audit_manifest(args.manifest, db_path=args.db)
+    summary = audit_manifest(args.manifest, db_path=args.db, require_acquisition_id=args.require_acquisition_id)
     print(json.dumps(summary, indent=2))
 
 

@@ -25,6 +25,7 @@ from shadowsense.data.loader import (
 )
 from shadowsense.data.registry import (
     ExperimentRegistry,
+    collect_run_provenance,
     compute_dict_sha256,
     compute_file_sha256,
     compute_manifest_digest,
@@ -419,6 +420,14 @@ def train_from_config(
         "config_hash": config_hash,
         "checkpoint_sha256": ckpt_sha,
         "baseline_checkpoint_sha256": baseline_ckpt_sha,
+        "provenance": collect_run_provenance(
+            manifest_path,
+            df,
+            transforms={"norm_stats": {"mean": mean.tolist(), "std": std.tolist(), "radiometric_scale": scale}},
+            seed=seed,
+            sampling_seed=sample_seed,
+            extra={"train_roi_ids": sorted(train_df["roi_id"].astype(str).unique().tolist())},
+        ),
         "best_epoch": best_epoch,
         "best_val_shadow_iou": best_iou,
         "val_metrics": best_val_metrics,

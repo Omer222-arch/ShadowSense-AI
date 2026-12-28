@@ -1,7 +1,7 @@
 # ShadowSense AI — Complete Technical, Research & Project Evaluation Dossier
 
 > **Purpose of this document:** A single, self-contained technical reference containing every architectural specification, mathematical formulation, dataset provenance record, hyperparameter table, measured validation/test table, statistical test, code/security invariant, and reproduction command needed both for **writing a research paper** and for **evaluating the entire engineering & scientific project end to end**.  
-> **Codebase verified on:** 2026-12-26 (`pytest -v`: `29 passed, 0 failed`; `docs/shadowsense_water_audit.py` self-test: `6 tests OK`; MIT License, Python `>=3.11,<3.14`).
+> **Codebase verified on:** 2026-12-26 (`pytest -v`: `30 passed, 0 failed`; `docs/shadowsense_water_audit.py`: `6 tests OK`; MIT License, Python `>=3.11,<3.14`).
 
 ---
 
@@ -241,7 +241,13 @@ Sen2Cor L2A SCL mapping (`scripts/eval_external_baselines.py`): `{3→SHADOW, 8|
 
 *Note on legacy `water_shadow_proxy`:* Before P0 audit correction, clear-water metrics (`30.37% → 64.41%` val; `21.29% → 47.19%` test) were inflated because water pixels obscured by cloud or reference shadow remained in the retention numerator (`water_shadow_proxy`). True 4×4 `clear_water_retention` reveals `B1` retains only `0.47%` (`val`) and `7.69%` (`test`) of clear water pixels due to `84.0–96.0%` false-shadow misclassifications, which `B3` cuts by `+53.6` pts (`val`) and `+26.4` pts (`test`).
 
-#### B. Locked Test Label-Budget Curve (`seed=42`, `509×509`, `locked_test_509_w05.csv`)
+#### B2. Seed-Separated `25%`-Label Evaluation (`sampling_seed = 42` Fixed Across `model_seed ∈ {42, 43, 44}`, `val_w05_fixedsub_25pct_3seeds.json`, `locked_test_509_w05_fixedsub.json`)
+To decouple optimization variance from ROI-subset selection variance (`Audit p.2 & p.5`), `sampling_seed = 42` was held fixed while varying model initialization/shuffle seed (`42, 43, 44`):
+- **`B1_unet` (`25%` fixed ROIs):** `val` IoU `0.3079 / 0.3199 / 0.3161` (`mean = 0.3146`, `SD = 0.0061`, `CWR = 0.44%`); `test` IoU `0.2545 / 0.2648 / 0.2588` (`mean = 0.2594`, **`SD = 0.0052`** vs `0.0276` when sampling seed varied, `CWR = 15.30%`).
+- **`B3_hard_geometry` (`25%` fixed ROIs):** `val` IoU `0.3627 / 0.3778 / 0.3161` (`mean = 0.3522`, `CWR = 58.19% / 58.78% / 0.11%`, `mean = 39.03%`); `test` IoU `0.2681 / 0.2909 / 0.2588` (`mean = 0.2726`, `CWR = 58.09% / 62.48% / 0.00%`, `mean = 40.19%`). On `seed = 43`, `B3` achieves `+0.0364` `test` IoU over `B1` (`95% CI [0.00015, 0.05629]`, `p = 0.048`) alongside `+39.30` pts clear-water retention; on `seed = 44`, `B3` matches `B1` identically (`0.0%` CWR), showing `B3` water filtering remains gated by Stage-1 cloud-mask quality.
+- **`B4_soft_residual` / `B5_support_only` / `B5_zero_prior` / `B6_wrong_azimuth`:** All remained tightly clustered at `0.3144–0.3145` (`val`, `CWR = 0.44%`) and `0.2596` (`test`, `SD = 0.0051–0.0052`, `CWR = 15.31%`).
+
+#### C. Locked Test Label-Budget Curve (`seed=42`, `509×509`, `locked_test_509_w05.csv`)
 
 | Budget | `B1_unet` IoU (CWR) | `B3_hard_geometry` IoU (CWR) | `B4_soft_residual` IoU (CWR) | `B5_support_only` IoU | `B5_zero_prior` IoU | `B6_wrong_azimuth` IoU |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -250,9 +256,9 @@ Sen2Cor L2A SCL mapping (`scripts/eval_external_baselines.py`): `{3→SHADOW, 8|
 | **`50%`** | `0.2374` (`24.02%`) | **`0.2394` (`42.40%`)** | `0.2352` (`23.76%`) | `0.2354` | `0.2285` | `0.2301` |
 | **`100%`** | `0.2578` (`17.84%`) | `0.2593` (`31.09%`) | `0.2603` (`17.59%`) | `0.2583` | `0.2554` | `0.2587` |
 
-#### C. P1 Geometry Isolation, Fallback Proof & `B4` Collapse Diagnostics (`scripts/run_audit_p1.py` -> `artifacts/cloudsen12_eval/p1_diagnostics.json`, `fig4_p1_isolation_and_diagnostics.png`)
-1. **Exact fallback verification:** Across `seeds 42, 43, 44`, removing solar angles (`available=0`) or setting `support=0` yields `max_abs_diff = 0.0` vs `B1_unet` for both `B3` and `B4`; on test `support == 0` pixels (`207,626` ref shadow px), `B1`, `B3`, and `B4` have identical shadow recall (`0.6815`, `0.6214`, `0.7069`).
-2. **Recall-matched threshold vs. true & corrupted geometry (`25%` `w05`):** Raising `B1` shadow logit threshold on `val` to match `B3`'s exact `val` recall (`matched_bias = -0.301 / -0.031 / -0.130`) keeps `B1_recall_matched` clear-water retention at only **`0.34–0.63%`** (`val`) and **`23.05% / 0.24% / 0.13%`** (`test`), whereas **`B3_hard_geometry`** beats **both** recall-matched `B1`, `B3_wrong_azimuth` (`+180°`), and `B3_shuffled_cloud` on `clear_water_retention` and `shadow_iou` on `val` (`0.3627/0.3114/0.3459` vs `0.3349/0.2852/0.3154`) and `test` (`seed 42`: `58.09%` vs `50.77%` wrong-az / `35.82%` shuf / `23.05%` `B1_matched`; `seed 43`: `20.84%` vs `16.85%` / `3.06%` / `0.24%`; `seed 44`: `23.43%` vs `22.28%` / `4.59%` / `0.13%`). This isolates **genuine spatial directional gain** in `B3` rather than a recall-threshold trade-off.
+#### D. P1 Geometry Isolation, Fallback Proof & `B4` Collapse Diagnostics (`scripts/run_audit_p1.py` -> `artifacts/cloudsen12_eval/p1_diagnostics.json`, `fig4_p1_isolation_and_diagnostics.png`, `fig5_sen2cor_scl_audit.png`)
+1. **Exact fallback & deliberately cropped source clouds:** Across `seeds 42, 43, 44`, removing solar angles (`available=0`) or setting `support=0` yields `max_abs_diff = 0.0` vs `B1_unet` for both `B3` and `B4`; on test `support == 0` pixels (`207,626` ref shadow px), `B1`, `B3`, and `B4` have identical shadow recall (`0.6815`, `0.6214`, `0.7069`). Crucially, deliberately cropping exterior source clouds from `509×509 → 256×256 → 128×128` across `10` shadowed test patches while scoring the identical central `128×128` target core (`27,805` ref shadow px) reduces `mean_support` from `20.51% → 8.48% → 2.44%` (`mean_zero_support_fraction = 67.28%`, `max_abs_diff_zero_support = 0.0`). On the `128×128` crop, `B4` retains near-identical recall (`0.6677`, `IoU = 0.5630`) vs `B1` (`0.6679`, `IoU = 0.5632`), whereas `B3` drops `-3.07` pts recall (`0.6372`, `IoU = 0.5379`) because nonzero residual support (`32.72%`) still penalizes true shadows whose higher cloud lies outside the crop.
+2. **Recall-matched threshold vs. true & corrupted geometry (`25%` `w05`):** Raising `B1` shadow logit threshold on `val` to match `B3`'s exact `val` recall (`matched_bias = -0.301 / -0.031 / -0.130`) keeps `B1_recall_matched` clear-water retention at only **`0.34–0.63%`** (`val`) and **`23.05% / 0.24% / 0.13%`** (`test`), whereas **`B3_hard_geometry`** beats **both** recall-matched `B1`, `B3_wrong_azimuth` (`+180°`), and `B3_shuffled_cloud` on `clear_water_retention` and `shadow_iou` on `val` (`0.3627/0.3114/0.3459` vs `0.3349/0.2852/0.3154`) and `test` (`seed 42`: `58.09%` vs `50.77%` wrong-az / `35.82%` shuf / `23.05%` `B1_matched`; `seed 43`: `20.84%` vs `16.85%` / `3.06%` / `0.24%`; `seed 44`: `23.43%` vs `22.28%` / `4.59%` / `0.13%`). Support-bin decomposition also confirms recall loss in `B3` concentrates specifically in low positive support `0 < sup <= 0.25` (`0.6365 → 0.5792` `seed 42` test).
 3. **`B4_soft_residual` inactivity & prior resolution diagnosis (`test`):** `ShadowFusion` receives active input on `84.52%` of pixels (`mean_prior_on_active = 0.51–0.59`), yet learns near-zero residual weights (`mean_abs_delta_logit_on_active = 0.0122 / 0.1812 / 0.0070`; pixel flips vs `B1` `0.039% / 1.14% / 0.023%`; zeroing `prior` changes IoU by `0.2547→0.2547`, `0.2303→0.2291`, `0.1996→0.1996`). Meanwhile, binary `prior > 0.1` alone overlaps ground-truth shadows at only `0.083–0.099` IoU (`77–83%` recall) due to coarse `500 m` height discretization (`86.6 px` step at `60°` SZA) across 16 uniform heights.
 
 ### 5.4 `E08` & `2,000×2,000` 3-Fold OOF Context Study (`context_study_2000_oof.json`, `locked_test_2000_context_oof.json`)
@@ -291,8 +297,25 @@ Sen2Cor L2A SCL mapping (`scripts/eval_external_baselines.py`): `{3→SHADOW, 8|
   - **Locked Test (`n=6`, leak-free `selection_split="val"`):** vs `B5_support_only`: `+0.0367` (`p=0.196`) at `256 px`, `+0.0677` (`p=0.684`, `95% CI [-0.000012, 0.2834]`) at `509 px`, `-0.0702` (`p=0.640`) at `2,000 px`; vs `B6_block_shuffled`: `+0.0046` (`p=0.196`) at `256 px`, `+0.0650` (`p=0.196`) at `509 px`, `-0.2870` (`p=0.196`) at `2,000 px`.
 - **Leave-One-Scene-Out (`LOO`, `locked_test_2000_context_oof.json`):** On `509 px`, dropping `ROI_15476` reduces `B4` IoU from `0.4434` to `0.1239`, while dropping `ROI_13862` zeroes `b4_minus_support_only` (`0.4597 vs 0.4597`, diff `-3.2e-6`), showing high single-scene sensitivity at `n=6`. On `2,000 px`, `val`-selected `B4` collapses to `0.0114` while `B6_shuffled_cloud` scores `0.3626`.
 
-### 5.5 `E06` Height-Grid Sensitivity & `E09` CPU Efficiency
-- **`E06` (`e06_height_sensitivity.json`, `7` sweeps on `509×509` `val`):** Mean `support` spans `14.52%` (`wide_0.5_12km_24pts_max`) to `38.89%` (`low_0.5_4km_8pts_max`), while `val_shadow_iou` stays invariant across `0.26766–0.26777` (`max`, `mean`, `weighted`, sparse `4 pts`, dense `31 pts`).
+### 5.5 `E06` Height-Grid Discretization & `E09` CPU Efficiency
+- **`E06` (`e06_height_sensitivity.json`, `8` sweeps on `509×509` `w05` `seed=42` `val`, `fig6_fresh_holdout_and_step_size.png`):**
+  - `B4_soft_residual` stays invariant at `0.30790–0.30792` (`cwr = 0.47%`) across all height ranges (`0.5–4 km`, `0.5–8 km`, `0.5–12 km`), spacings (`sparse 4 pts`, `500 m`, `250 m`, `100 m`), and aggregations (`max`, `mean`, `weighted`).
+  - Conversely, **`B3_hard_geometry` improves monotonically with finer height discretization**: `0.3534` IoU (`4 pts` sparse, `50.83%` CWR) → `0.3627` (`500 m`, `16 pts`, `57.26%` recall, `58.19%` CWR) → `0.3665` (`250 m`, `31 pts`, `58.11%` recall, `57.70%` CWR) → **`0.3688`** (`100 m`, `76 pts`, **`58.65%` recall**, `57.41%` CWR), directly confirming that `500 m` height steps (`86.6 px` jumps at `60°` SZA) leave gaps between discrete projection layers. `mean` (`0.2663`, `36.44%` recall) and `weighted` (`0.2747`, `38.63%` recall) dilute candidate probabilities and severely underperform `combine="max"`.
+
+### 5.6 Fresh `25`-ROI Confirmatory Regional Holdout (`eval_fresh_holdout.py`, `fresh_holdout_25rois_eval.json`, `fig6_fresh_holdout_and_step_size.png`)
+Tested on **`25` completely unseen CloudSEN12+ `test` ROIs (`125` patches, `32,385,125` valid pixels, `4,329,020` water px, `2,197,111` reference clear-water px)** strictly disjoint in `roi_id`, `acquisition_id`, `sha256`, and WGS84 footprints from all `50` pilot ROIs and `26` large scenes, applying **frozen `val`-tuned recall-matching thresholds (`-0.3011 / -0.0312 / -0.1303`) without re-tuning**:
+
+| Model / Arm (3-Seed Mean, `seeds 42,43,44`) | Shadow IoU | Shadow Prec / Rec | True Clear-Water Retention | Clear Water Lost to Shadow |
+| :--- | :---: | :---: | :---: | :---: |
+| **`B0_sen2cor_scl`** *(operational baseline)* | `0.1701` `[0.105, 0.238]` | `0.8560 / 0.1751` | `87.70%` | — (`0` invalid pred) |
+| **`B1_unet` (`25%` `w05`)** | `0.2328` | `0.2649 / 0.6589` | `1.52%` | `87.2–99.4%` |
+| **`B1_recall_matched`** *(frozen `val` bias)* | `0.2349` | `0.2702 / 0.6440` | `3.02%` | `87.2–99.3%` |
+| **`B3_hard_geometry`** | **`0.2656`** (`+0.033`) | **`0.3183`** / `0.6186` | **`48.68%` (`+47.2` pts vs B1, `+45.7` vs B1_m)** | `37.7–49.7%` |
+| **`B3_wrong_azimuth` (`+180°`)** | `0.2547` | `0.3090 / 0.5939` | `47.62%` | `40.5–49.6%` |
+| **`B3_shuffled_cloud`** | `0.2547` | `0.3039 / 0.6133` | `41.46%` | `46.2–57.2%` |
+| **`B4_soft_residual`** | `0.2348` | `0.2689 / 0.6522` | `1.55%` | `87.2–99.4%` |
+
+- `B3` beats `B3_shuffled_cloud` on IoU across all 3 seeds (`p = 0.060` / `0.072` / `0.032`) and lifts clear-water retention by `+45.7` pts over `B1_recall_matched` (`3.02% → 48.68%`), while `B4_soft_residual` (`0.2348`, `1.55%` CWR) confirms no improvement over `B1` (`0.2328`, `1.52%`) out-of-sample.
 - **`E09` (`cpu_profile.json`, `10` `509×509` patches on CPU):**
   - `B1_unet` (`1,927,972` params): `323.1 ms/patch` mean (`p50 = 330.3 ms`, `p95 = 350.2 ms`), `0.005 MB` Python traced alloc.
   - `B4_soft_residual` (`1,929,157` params): `349.0 ms/patch` mean (`+8.0%`, `p50 = 342.2 ms`, `p95 = 405.9 ms`), `11.87 MB` peak Python traced alloc.
@@ -301,13 +324,13 @@ Sen2Cor L2A SCL mapping (`scripts/eval_external_baselines.py`): `{3→SHADOW, 8|
 
 ## 6. Evaluation & Audit Guide (Engineering, Security & Threats to Validity)
 
-### 6.1 Automated Test Suite Verification (`tests/`, `29 passed, 0 failed`)
+### 6.1 Automated Test Suite Verification (`tests/`, `30 passed, 0 failed`)
 Run `.\.venv\Scripts\pytest.exe -v` (and `.\.venv\Scripts\python.exe docs/shadowsense_water_audit.py`) to verify:
 - **`tests/test_cloudsen12_ingest.py` (`3` tests):** L2A/L1C band indices, padding strip (`512→509`), nodata mapping, `lc10` water mask extraction, ROI & acquisition split isolation.
 - **`tests/test_data_registry.py` (`5` tests):** Unknown label rejection/mapping, GeoTIFF CRS/transform/nodata roundtrip, SQLite FK/check constraints, deterministic ROI nesting.
 - **`tests/test_geometry.py` (`9` tests):** Cardinal displacements, zero-zenith identity, large off-patch shifts, non-wrapping edges, rotated affine transform, `357` shift brute-force verification, streaming vs stacked exactness (`max_abs_diff = 0`), negative/empty height/azimuth/spacing errors.
 - **`tests/test_models_metrics.py` (`7` tests):** Zero-init baseline identity, missing-angle fallback, `IGNORE=255` loss/metric masking, §7.3 SSL checkpoint gate, paired ROI bootstrap, `support == 0` mixed-batch NaN safety, `B5_support_only` & `B6_shuffled_cloud`, plus all 5 exact 4×4 `test_water_metrics_audit_cases` cases.
-- **`tests/test_phase_d_setup.py` (`4` tests):** YAML configs valid, `B3` eval-only path, Sen2Cor SCL mapping (`0,1→IGNORE`), hash-verified atomic resume + cross-UTM WGS84 bbox intersection audit + `sampling_seed` separation.
+- **`tests/test_phase_d_setup.py` (`5` tests):** YAML configs valid, `B3` eval-only path, Sen2Cor SCL mapping (`0,1→IGNORE`), hash-verified atomic resume + cross-UTM WGS84 bbox intersection audit, and clean-directory rebuild + disjoint OOF fold + `sampling_seed` provenance verification.
 - **`tests/test_e2e_api.py` (`1` comprehensive test):** Smoke generation, `B1`/`B4` training, `/predict` valid + fallback contracts, `/runs`, `/artifacts`, `404`/`503` policies, shared CLI/API parity, path traversal block, untrusted checkpoint rejection.
 
 ### 6.2 Limitations & Threats to Validity (Required Disclosures in Any Paper)
@@ -317,25 +340,34 @@ Run `.\.venv\Scripts\pytest.exe -v` (and `.\.venv\Scripts\python.exe docs/shadow
 4. **Geographic Audit Caveat on `external_unetmobv2_v2`:** Published CloudSEN12+ benchmark weights overlap geographically with CloudSEN12+ ROIs and are presented strictly as a non-independent upper reference, never ranked alongside unseen-ROI baselines.
 5. **Dual-Side Demo Trade-Off (`demo_b1_vs_b3_509.png`):** On test patch `ROI_05145__20200630T201851_20200630T202618_T08VNM`, `B3` recovers `16,886` clear water pixels (`0.0% → 34.0%` clear-water retention) while losing `16,342` true shadow pixels due to `500 m`-step prior mismatch or off-patch shadow geometry—illustrating the precision/recall trade-off honestly.
 
-### 6.3 Exact End-to-End Reproduction Commands
+### 6.3 Exact End-to-End Reproduction Commands (Clean Rebuild -> Acquisition -> Full Artifacts)
 
 ```powershell
-# 1. Run full invariant & E2E verification suite (29 tests) + reference water audit (6 tests)
+# 1. Clean environment setup from pinned lockfile & full verification suite (30 pytest tests + 6 water audit tests)
+uv pip install -r requirements.lock
 .\.venv\Scripts\pytest.exe -v
 .\.venv\Scripts\python.exe docs/shadowsense_water_audit.py
 
-# 2. Audit real 509x509 and 2,000x2,000 manifests (checksums + WGS84 bbox intersections + pixel budgets)
-.\.venv\Scripts\python.exe scripts/audit.py --manifest manifests/cloudsen12_l2a_manifest.parquet --db artifacts/cloudsen12_registry.db
-.\.venv\Scripts\python.exe scripts/audit.py --manifest manifests/cloudsen12_l2a_2000_manifest.parquet --db artifacts/cloudsen12_2000_registry.db
+# 2. Data acquisition & strict P0 manifest audits (509x509 50-ROI subset & 2,000x2,000 26-scene collection)
+.\.venv\Scripts\python.exe scripts/ingest_cloudsen12.py --product l2a --max-train-rois 30 --max-val-rois 10 --max-test-rois 10 --workers 8 --seed 42
+.\.venv\Scripts\python.exe scripts/ingest_cloudsen12.py --product l2a --real-proj-shape 2000 --manifest manifests/cloudsen12_l2a_2000_manifest.parquet --db artifacts/cloudsen12_2000_registry.db --max-train-rois 12 --max-val-rois 8 --max-test-rois 6 --workers 8 --seed 42
+.\.venv\Scripts\python.exe scripts/audit.py --manifest manifests/cloudsen12_l2a_manifest.parquet --db artifacts/cloudsen12_registry.db --require-acquisition-id
+.\.venv\Scripts\python.exe scripts/audit.py --manifest manifests/cloudsen12_l2a_2000_manifest.parquet --db artifacts/cloudsen12_2000_registry.db --require-acquisition-id
 
-# 3. Reproduce 509x509 w05 sweep, P1 diagnostics, external B0 benchmarks, and leak-free 2,000px OOF context study
-.\.venv\Scripts\python.exe scripts/run_phase_d.py --manifest manifests/cloudsen12_l2a_manifest.parquet --output-dir artifacts/cloudsen12_runs_w05 --seeds 42 43 44 --sampling-seed 42 --fractions 0.25 --variants B1 B3 B4 B5 B5_support B6 --epochs 12 --use-class-weights --dice-weight 0.5 --exp-prefix w05
+# 3. Reproduce all 509x509 label budgets (10%, 25%, 50%, 100%) + seed-separated 25% sweep (fixed sampling_seed=42)
+.\.venv\Scripts\python.exe scripts/run_phase_d.py --manifest manifests/cloudsen12_l2a_manifest.parquet --output-dir artifacts/cloudsen12_runs_w05 --seeds 42 --fractions 0.1 0.25 0.5 1.0 --variants B1 B3 B4 B5 B5_support B6 --epochs 12 --use-class-weights --dice-weight 0.5 --exp-prefix w05
+.\.venv\Scripts\python.exe scripts/run_phase_d.py --manifest manifests/cloudsen12_l2a_manifest.parquet --output-dir artifacts/cloudsen12_runs_w05_fixedsub --seeds 43 44 --sampling-seed 42 --fractions 0.25 --variants B1 B3 B4 B5 B5_support B6 --epochs 12 --use-class-weights --dice-weight 0.5 --exp-prefix w05_fixedsub
 .\.venv\Scripts\python.exe scripts/evaluate.py --manifest manifests/cloudsen12_l2a_manifest.parquet --split test --checkpoints artifacts/cloudsen12_runs_w05/ --output artifacts/cloudsen12_eval/locked_test_509_w05.json --n-bootstrap 500 --seed 42
 .\.venv\Scripts\python.exe scripts/run_audit_p1.py
-.\.venv\Scripts\python.exe scripts/eval_external_baselines.py --manifest manifests/cloudsen12_l2a_manifest.parquet --split test --output artifacts/cloudsen12_eval/locked_test_509_b0.json
+
+# 4. External B0 Sen2Cor audit + 2,000x2,000 baseline training & leak-free 3-fold OOF context study
+.\.venv\Scripts\python.exe scripts/eval_external_baselines.py --manifest manifests/cloudsen12_l2a_2000_manifest.parquet --split test --save-overlay-dir artifacts/cloudsen12_eval/scl_overlays --output artifacts/cloudsen12_eval/locked_test_2000_b0.json
+.\.venv\Scripts\python.exe scripts/train.py --config configs/baseline_2000_weighted.yaml --manifest manifests/cloudsen12_l2a_2000_manifest.parquet --seed 42 --fraction 1.0 --output-dir artifacts/cloudsen12_2k_runs --db artifacts/cloudsen12_2000_registry.db
 .\.venv\Scripts\python.exe scripts/context_experiment.py --manifest manifests/cloudsen12_l2a_2000_manifest.parquet --baseline-checkpoint artifacts/cloudsen12_2k_runs/baseline_2k_weighted_b1_f100_s42/best.pt --eval-split test --oof-folds 3 --epochs 20 --dice-weight 0.5 --output artifacts/cloudsen12_eval/locked_test_2000_context_oof.json
 
-# 4. Reproduce publication figures (fig1..fig4) and run 3-minute B1 vs B3 walkthrough demo
+# 5. Reproduce all figures (fig1..fig6), budget tables, fresh 25-ROI holdout, and B1 vs B3 walkthrough demo
+.\.venv\Scripts\python.exe scripts/eval_fresh_holdout.py --n-rois 25 --output artifacts/cloudsen12_eval/fresh_holdout_25rois_eval.json
+.\.venv\Scripts\python.exe scripts/eval_height_sensitivity.py --checkpoint artifacts/cloudsen12_runs_w05/w05_hybrid_soft_residual_b4_f25_s42/best.pt --b3-checkpoint artifacts/cloudsen12_runs_w05/w05_hard_geometry_b3_f25_s42/best.pt --manifest manifests/cloudsen12_l2a_manifest.parquet --split val
 .\.venv\Scripts\python.exe scripts/generate_figures.py
 .\.venv\Scripts\python.exe scripts/demo.py --manifest manifests/cloudsen12_l2a_manifest.parquet --b1-checkpoint artifacts/cloudsen12_runs_w05/w05_baseline_unet_b1_f25_s42/best.pt --b3-checkpoint artifacts/cloudsen12_runs_w05/w05_hard_geometry_b3_f25_s42/best.pt --b4-checkpoint artifacts/cloudsen12_runs_w05/w05_hybrid_soft_residual_b4_f25_s42/best.pt --patch-id ROI_05145__20200630T201851_20200630T202618_T08VNM --out-image artifacts/figures/demo_b1_vs_b3_509.png
 ```
