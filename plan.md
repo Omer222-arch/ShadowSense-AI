@@ -1,88 +1,115 @@
-# ShadowSense AI — Project Status, Roadmap & Sentinel-2 Data Guide
+# ShadowSense AI — Complete Project Status, Oversight & Re-Execution Plan
 
-> **Last audited:** 2026-12-26 (`ShadowSense_AI_Engineering_Review.pdf` & `ShadowSense_AI_Build_Audit.pdf`)  
+> **Last audited:** 2026-12-29 (Commit `6d9b5f7` on `main` | `ShadowSense_AI_Engineering_Review.pdf` & `ShadowSense_AI_Build_Audit.pdf`)  
 > **Verification baseline:** `pytest -v` (`30 passed, 0 failed`) + `docs/shadowsense_water_audit.py` (`6 tests OK`).  
-> **Documentation:** [HOW_IT_WORKS.md](HOW_IT_WORKS.md) | [RESEARCH_AND_EVALUATION_DOSSIER.md](RESEARCH_AND_EVALUATION_DOSSIER.md) | [Audit Verification](research/pdf_compliance_verification.md) | [requirements.lock](requirements.lock)
+> **Documentation:** [HOW_IT_WORKS.md](HOW_IT_WORKS.md) | [RESEARCH_AND_EVALUATION_DOSSIER.md](RESEARCH_AND_EVALUATION_DOSSIER.md) | [Engineering & Audit Verification](research/pdf_compliance_verification.md) | [Manuscript Draft](research/manuscript_draft.md) | [requirements.lock](requirements.lock)
 
 ---
 
-## 1. Executive Status Summary
+## 1. Executive Status Summary (All Project Workstreams)
 
-| Workstream | Status | Progress | Notes |
-| :--- | :--- | :--- | :--- |
-| **Core Python Package (`src/shadowsense/`)** | Complete (Audit-Hardened) | 100% | Bounded-memory streaming `prior_with_support`, support-aware NaN-safe `ShadowFusion`, exact 4×4 `compute_water_report`, cross-UTM WGS84 bbox/hash checks, `Window` TACO unpadding, `block_shuffle_cloud_map`, path confinement. |
-| **CLI Scripts (`scripts/`)** | Complete | 100% | `ingest_cloudsen12.py`, `audit.py`, `train.py`, `evaluate.py`, `export.py`, `run_phase_d.py`, `run_audit_p1.py`, `profile_cpu.py`, `context_experiment.py`, `generate_figures.py`, `demo.py` verified. |
-| **Automated Test Suite (`tests/`)** | Passing | 30 / 30 | §9 invariants + Review physics/357-shift/NaN-safety/security + Build Audit 4×4 water/cross-UTM/SCL/clean-dir rebuild tests (`pytest -v` + `6` tests in `shadowsense_water_audit.py`). |
-| **Local Service & UI (`api/`, `dashboard/`)** | Complete (Prototype) | 100% | FastAPI §6 endpoints (returning shape, transform, product, context coverage, checksum) and Streamlit §8 inspection dashboard (with `support` & `clear_water_retention`). |
-| **Synthetic Smoke Pipeline (`artifacts/`)** | Complete | 100% | 16 synthetic 128×128 patches (`data_cache/smoke`), `B1` & `B4` smoke checkpoints, `registry.db`, and GeoTIFF exports generated. |
-| **Real Dataset Ingestion (CloudSEN12+)** | **Complete (509 & 2000 Subsets)** | 100% | **250 `509×509` patches** (50 ROIs, `494.46 MB`) in `manifests/cloudsen12_l2a_manifest.parquet` + **26 `2,000×2,000` scenes** (`104M` px, 26 ROIs) in `manifests/cloudsen12_l2a_2000_manifest.parquet`. |
-| **Experiment Matrix (`E01`–`E09`, `P0`–`P2` & Context)** | **Complete (Audit Re-scored)** | 100% | Seed `42, 43, 44` `509×509` (`val` & locked `test`), `P1` recall-matched & fallback isolation, `B0` SCL audit, `E05`/`E06`/`E09`, and leak-free `selection_split="val"` 3-fold OOF `256/509/2,000` context study complete. |
-| **Publication & Demo Package** | **Complete** | 100% | `README.md`, `RESEARCH_AND_EVALUATION_DOSSIER.md`, `HOW_IT_WORKS.md`, `research/manuscript_draft.md`, `fig1..fig4.png`, `demo_b1_vs_b3_509.png`, and `requirements.lock` updated. |
+| Workstream | Status | Progress | Current State on Disk |
+| :--- | :--- | :---: | :--- |
+| **Core Package (`src/shadowsense/`)** | **Complete (Audit-Hardened)** | 100% | `16` Python modules (`data/`, `geometry/`, `models/`, `evaluation/`, `inference.py`) verified by unit & E2E tests. |
+| **Configs (`configs/`)** | **Complete** | 100% | `9` YAML experiment configs covering `B1` (`509` & `2k` weighted), `B2` (SSL gated), `B3`, `B4`, `B5`, `B5_support`, `B6`, `B6_shuffled`. |
+| **CLI Scripts (`scripts/`)** | **Complete** | 100% | `15` scripts: `ingest_cloudsen12.py`, `audit.py`, `train.py`, `evaluate.py`, `export.py`, `run_phase_d.py`, `run_audit_p1.py`, `eval_external_baselines.py`, `eval_height_sensitivity.py`, `eval_fresh_holdout.py`, `context_experiment.py`, `profile_cpu.py`, `generate_figures.py`, `demo.py`, `verify_clean_rebuild.py`. |
+| **Local API & UI (`api/`, `dashboard/`)** | **Complete (Prototype)** | 100% | FastAPI §6 inference/artifact service (`api/app.py`, `2` files) + Streamlit inspection app (`dashboard/app.py`) sharing `shadowsense.inference`. |
+| **Automated Tests (`tests/` & `docs/`)** | **Passing** | 30 / 30 | `6` test modules (`30` pytest tests passing) + `docs/shadowsense_water_audit.py` (`6` unit audit tests passing). |
+| **Datasets & Manifests (`manifests/`)** | **Complete (`509`, `2k`, Holdouts)** | 100% | `5` manifests: `smoke` (`16` patches), `509×509` pilot (`50` ROIs / `250` patches), `2,000×2,000` (`26` ROIs / `104M` px), `25`-ROI fresh holdout (`125` patches), `15`-ROI `E06` confirmation holdout (`75` patches). |
+| **Experiments & Audits (`E01`–`E09`, `P0`–`P2`)** | **Complete for Local CPU Scope** | 95% | All active evaluation/OOF/CPU-profile/budget JSONs refreshed with `provenance`, cold clean-directory rebuild verified, plus out-of-sample `100 m` `E06` confirmation on `15` new ROIs completed. **Remaining GPU-scale follow-ups in §4.** |
+| **Figures, Demo & Docs (`artifacts/figures/`)** | **Complete** | 100% | `9` PNGs (`fig1..fig6.png`, `demo_b1_vs_b3_509.png`, `demo_real_509.png`, `demo_walkthrough.png`) + all `5` Markdown docs & `requirements.lock` (`80` pkgs). |
 
 ---
 
-## 2. Detailed Component Checklist
+## 2. Complete Inventory: What Has Been Built Across Every Aspect
 
-### Phase A — Foundation & Literature (Blueprint Week 1)
+### A. Core Python Library (`src/shadowsense/`)
+1. **Data Pipeline (`data/cloudsen12.py`, `data/loader.py`, `data/registry.py`):**
+   - Exact 6-band L2A (`1,2,3,7,10,11`) & L1C (`1,2,3,7,11,12`) band extraction for `B02, B03, B04, B08, B11, B12`.
+   - Verified CloudSEN12+ bottom/right zero-padding stripping via `Window(0, 0, crop_w, crop_h)` + `src.window_transform` (`512→509`, `2048→2000`, `0` padding pixels retained); nodata (`65535` / non-finite) mapped to `IGNORE = 255`; ESA WorldCover `lc10 == 80` extracted solely as evaluation water masks.
+   - Strict split isolation (`verify_split_integrity`) enforcing unique `patch_id`, lowercase 64-char `sha256`, no `roi_id` / `acquisition_id` / `sha256` leakage (`--require-acquisition-id`), cross-UTM WGS84 (`EPSG:4326`) bounding-box intersection check in `audit.py`, deterministic nested ROI sampling (`nested_train_groups`), SQLite `ExperimentRegistry`, and `collect_run_provenance` (`code_revision`, `manifest_digest`, `subset_ids`, `transforms`, `seed`, `sampling_seed`).
+2. **Physics Projection & Controls (`geometry/projection.py`):**
+   - CRS-aware & non-square/rotated `Affine` displacement (`compute_displacement_pixels`), zero-padded non-wrapping shifts (`shift`), and $O(H \cdot W)$ streaming `prior_with_support` (`91.55 MiB` vs `503.54 MiB` stacked at `2,000×2,000`, `max_abs_diff = 0.0`).
+   - Controls: missing/invalid-angle zero fallback (`prior_batch`), pixel permutation (`shuffle_cloud_map`), and `16×16` block permutation (`block_shuffle_cloud_map`).
+3. **Models, Fusion & Losses (`models/unet.py`, `models/fusion.py`, `models/losses.py`, `models/ssl.py`):**
+   - `UNet` (`1,927,972` params) & `ResNet18UNet` (`3,549,796` params); zero-initialized 8-channel `ShadowFusion` (`1,185` params) modifying only shadow logits with NaN-safe `torch.where` exact baseline fallback (`max_abs_diff = 0.0` wherever `available == 0` or `support == 0`).
+   - Masked cross-entropy + soft Dice loss (`MaskedSegmentationLoss`, `compute_class_weights`) and §7.3 SSL gate (`verify_and_load_ssl_encoder`) rejecting mismatched bands/scales or ImageNet weights.
+4. **Evaluation & Statistical Inference (`evaluation/metrics.py`, `evaluation/bootstrap.py`):**
+   - Exact 4×4 `ConfusionAccumulator` tracking `global_confusion_4x4`, `water_confusion_4x4`, `per_roi` (`all` & `water`), `invalid_predictions`, `clear_water_retention = m[CLEAR, CLEAR] / m[CLEAR].sum()` (`None` if zero clear water), `clear_water_lost_to_shadow`, `clear_water_lost_to_cloud`, and `paired_roi_bootstrap`.
+5. **Serving & UI (`inference.py`, `api/app.py`, `dashboard/app.py`):**
+   - Shared `run_patch_inference` (`MAX_RASTER_DIM = 4096`), GeoTIFF + `meta-{run_id}.json` exports (`checkpoint_sha256`, `config_sha256`, `context_coverage`, `zero_support_fraction`, `geometry_status`, `partial_context`), FastAPI path-confined endpoints, and Streamlit inspection UI.
+
+### B. Executed Experiments & Measured Outcomes (`artifacts/cloudsen12_eval/`)
+- **`B0_sen2cor_scl` (`external_b0_*.json`, `locked_test_*_b0.json`, `fig5_sen2cor_scl_audit.png`):** Misses most shadows (`0.1659` val / `0.1827` test IoU at `509×509`; `0.1079` val / `0.0056` test IoU at `2,000×2,000` where 4/6 scenes have `0` `SCL=3` pixels; `SCL∈{0,1}` properly mapped to `IGNORE`) while keeping clear water high (`91.70%–98.41%`). `external_unetmobv2_v2` (`0.639–0.717` test IoU) serves strictly as a non-independent upper reference.
+- **`509×509` Supervised Pilot (`val_w05_25pct_3seeds.json`, `locked_test_509_w05.json`, `val_w05_fixedsub_25pct_3seeds.json`, `locked_test_509_w05_fixedsub.json`):**
+  - Pure `B1_unet` retains only `0.47%` (`val`) / `7.69%` (`test`) of true clear water at `25%` labels (`w05`, 3 coupled seeds); `B3_hard_geometry` lifts true `clear_water_retention` to **`54.10%` (`val`, `+53.6` pts)** and **`34.12%` (`test`, `+26.4` pts)** while improving IoU (`0.3400` vs `0.2891` val; `0.2353` vs `0.2285` test).
+  - Decoupling `sampling_seed = 42` from `model_seed ∈ {42, 43, 44}` cuts `B1` test IoU SD `5×` (`0.0276 → 0.0052`); `B3` achieves `p = 0.048` on `seed = 43` (`+39.3` pts CWR) while `seed = 44` matches `B1` identically (`0.0%` CWR), showing Stage-1 cloud-mask dependency.
+- **`P1` Diagnostics (`p1_diagnostics.json`, `fig4_p1_isolation_and_diagnostics.png`):**
+  - `B3` beats recall-matched `B1`, `+180°` wrong azimuth, and shuffled-cloud controls on all 3 seeds; deliberately cropping clouds (`509 → 128 px`) proves `0.0` exact fallback on `67.3%` `support == 0` pixels and `-3.07` pts `B3` recall on the `32.7%` low-positive-support zone; `B4_soft_residual` modifies `0.02–1.14%` of pixels (`mean |Δ| = 0.007–0.181`, zeroing `prior` changes IoU `<= 0.0012`).
+- **`E06` Step-Size & `E09` CPU Profile (`e06_height_sensitivity.json`, `cpu_profile.json`, `fig3`, `fig6`):** Refining height steps (`500 m → 250 m → 100 m`) lifts `B3` val IoU monotonically (`0.3627 → 0.3665 → 0.3688`) while `B4` stays flat (`0.3079`). Streaming `B4` adds `+8.0%` CPU latency (`349.0` vs `323.1 ms/patch`, `11.87 MB` peak Python alloc).
+- **Leak-Free `2,000×2,000` 3-Fold OOF Context Study (`context_study_2000_oof.json`, `locked_test_2000_context_oof.json`, `fig2`):** With `selection_split="val"`, `B4` reaches `0.7873` (`509 px` val, `71.92%` CWR) and `0.4434` (`509 px` test, `p = 0.684`), collapses at `2,000 px` test (`0.0114`), and never statistically outperforms `B5_support_only` or `B6` controls (`p >= 0.196`). All `6` test central `256×256` windows contain `0` reference clear-water pixels (`CWR = None`).
+- **Fresh `25`-ROI Confirmatory Holdout (`fresh_holdout_25rois_eval.json`, `fig6_fresh_holdout_and_step_size.png`):** Across `125` unseen patches (`32.39M` px, `2.20M` ref clear-water px) with frozen `val` recall-matching biases, `B3` reaches **`0.2656` IoU** and **`48.68%` clear-water retention** vs `B1` (`0.2328`, `1.52%`), `B1_matched` (`0.2349`, `3.02%`), `B3_wrong_azimuth` (`0.2547`, `47.62%`), `B3_shuffled_cloud` (`0.2547`, `41.46%`), `B4` (`0.2348`, `1.55%`), and `B0_sen2cor_scl` (`0.1701`, `87.70%`).
+
+---
+
+## 3. What Needs Careful Oversight (Risks, Caveats & Limitations)
+
+Do **not** overlook these critical boundaries when presenting, deploying, or extending this codebase:
+
+1. **No Proven Learned Residual Advantage (`B4_soft_residual`):** Across `509×509` pilot (`val` & `test`), `2,000×2,000` leak-free OOF (`p >= 0.196`), and the `25`-ROI fresh holdout (`0.2348` vs `0.2328` IoU), `B4` does **not** statistically outperform `B1`, `B5_support_only`, or `B6` negative controls. Do **not** present `B4` as a working accuracy gain yet.
+2. **Operational Trade-Offs of Hard Filtering (`B3_hard_geometry`):**
+   - `B3` improves clear-water retention substantially (`+26.4` to `+53.6` pts pilot, `+45.7` pts fresh holdout), **at the cost of shadow recall** when clouds lie just off-crop (`-3.07` pts on `128 px` cropped clouds) or height discretization misses a cloud (`500 m` step = `86.6 px` jump at `60°` SZA; reduced via `100 m` steps).
+   - `B3` is **gated by Stage-1 cloud quality**: when Stage-1 misses or over-predicts clouds (as observed on `fixedsub seed = 44`), `B3` yields `0.0%` water improvement over `B1`. Shadow precision on `25%` models also remains low (`27–32%`).
+3. **`2,000×2,000` Test Sample Skew & Missing Central Water:** Only `6` test scenes (`393,216` central target pixels) exist in `cloudsen12_l2a_2000_manifest.parquet`, with **`0` reference clear-water pixels** in any central `256×256` window (`CWR = None`), and leave-one-scene-out shows `ROI_15476` drives most of `B4`'s `509 px` IoU (`0.443 → 0.124` when dropped).
+4. **Unseeded Multi-Budget Curve (`10%, 50%, 100%`):** Only `25%` has `3` seeds (`42, 43, 44`); the `10%`, `50%`, and `100%` points rely on a single seed (`42`), so multi-budget label-efficiency curves still need multi-seed error bars.
+5. **Legacy Pre-Provenance Files & Saved `summary.json` Training Logs:** All active evaluation JSONs (`val_w05_25pct_3seeds.json`, `locked_test_509_w05.json`, `context_study_2000_oof.json`, `locked_test_2000_context_oof.json`, `cpu_profile.json`, `budget_counts.json`, `clean_rebuild_report.json`, `e06_100m_confirm_15rois.json`, `e06_confirm_15rois_baseline.json`, plus `fixedsub`, `B0`, `P1`, and `25`-ROI holdout JSONs) now carry `provenance` (`6d9b5f7` or `982d01b`). Only three superseded archival files (`val_summary.json`, `context_study_2000.json`, `synthetic_context_check.json`) and previously trained `summary.json` logs inside `artifacts/cloudsen12_runs_w05*` predate `train.py`'s `6d9b5f7` provenance schema.
+6. **External Reference, `100 m` Step Trade-Off & Physics Assumptions:** `external_unetmobv2_v2` overlaps CloudSEN12+ geography (never rank as an independent baseline). On the `15`-ROI out-of-sample check (`e06_100m_confirm_15rois.json`), `100 m` height spacing increased recall (`+0.79` pts over `500 m`) at a `-5.71` pt CWR cost (`0.2166` vs `0.2177` IoU), showing `500 m` remains safer for water preservation. Physics projection assumes flat terrain, near-nadir viewing (no parallax), `[0.5, 8.0] km` uniform bounds, and uncalibrated logits.
+
+---
+
+## 4. What Needs to Be Executed Again (Prioritized Re-Run Checklist)
+
+### Priority A — Local CPU Re-Runs & Audits (**COMPLETE**)
+- [x] **Refreshed Provenance Across All Active JSONs:** Re-ran `evaluate.py` (`val_w05_25pct_3seeds.json`, `locked_test_509_w05.json`), `context_experiment.py` (`context_study_2000_oof.json`, `locked_test_2000_context_oof.json`), `profile_cpu.py` (`cpu_profile.json`), and `generate_figures.py` (`budget_counts.json`) — all carry commit `6d9b5f7` `provenance`.
+- [x] **Clean-Directory Cold Rebuild Verification (`scripts/verify_clean_rebuild.py`):** Copied `51` tracked files into a sterile temp directory (`0` cached data/artifacts), verified `requirements.lock` (`80` pinned packages), passed `30` pytest tests (`11.50s`), ran smoke audit & seed-separated training, and verified `0` cross-split/cross-fold overlap on all real manifests (`clean_rebuild_report.json`: `PASS`).
+- [x] **Out-of-Sample `100 m` Height-Spacing Confirmation (`e06_100m_confirm_15rois.json`, `e06_confirm_15rois_baseline.json`):** Tested on `15` brand-new unseen ROIs (`75` patches, `19.43M` px, `608,979` ref clear water px, disjoint from all `101` prior ROIs): `B3` (`500 m`) achieves `0.2177` IoU / `71.42%` CWR vs `B1_matched` (`0.1919` / `0.14%`), while `100 m` raises recall (`0.4474 → 0.4553`) at lower CWR (`65.71%`, `0.2166` IoU).
+- [ ] *(Optional Clean Training Replay)* Re-run `train.py` (`w05` & `w05_fixedsub`) if uniform `6d9b5f7` `summary.json` provenance inside saved checkpoint folders is desired (model behavior and weights are unchanged).
+
+### Priority B — External GPU & Dataset-Scale Runs (Cannot Run Meaningfully on CPU Pilot Alone)
+- [ ] **Scale `2,000×2,000` Training & Evaluation (`847` ROIs available in `cloudsen12-l2a`):** Expand beyond `12 train / 8 val / 6 test` scenes to `40–100+` ROIs on GPU, ensure `test` central windows include reference clear-water bodies, and re-run 3-seed OOF `256 / 509 / 2,000` comparisons (`B4` vs `B5_support_only` vs `B6_block_shuffled`) to settle whether directional `ShadowFusion` works at scale.
+- [ ] **Pretrain & Un-Defer `E02` (`B2_ssl_unet`):** Pretrain a verified 6-band Sentinel-2 L2A self-supervised encoder (MoCo/DeepCluster) matching `EXPECTED_BANDS` and `radiometric_scale=10000.0`, verify via `verify_and_load_ssl_encoder`, and evaluate across `10–100%` budgets.
+- [ ] **Multi-Seed Full Budget Curve (`10%, 25%, 50%, 100%` × `seeds 42, 43, 44`):** Run `seeds 43, 44` with fixed `--sampling-seed` across `10%`, `50%`, and `100%` (currently only `25%` has 3 seeds) to establish variance-separated learning curves.
+
+---
+
+## 5. Detailed Phase Checklist (Historical Record)
+
+### Phase A — Foundation & Literature (Week 1) — **COMPLETE**
 - [x] Problem scope, architecture decisions, and limitations documented in [README.md](README.md)
-- [x] Literature matrix & research questions (`RQ1`–`RQ3`) logged in [research/literature_matrix.md](research/literature_matrix.md)
+- [x] 15-source literature matrix & research questions (`RQ1`–`RQ3`) in [research/literature_matrix.md](research/literature_matrix.md)
 - [x] Experiment protocol (`E01`–`E09`) & acceptance criteria frozen in [research/experiment_matrix.md](research/experiment_matrix.md)
 - [x] Citation metadata added in [CITATION.cff](CITATION.cff)
 
-### Phase B — Core Engineering & Invariants (Blueprint Weeks 3, 5, 6, 9)
-- [x] **Data loader & preprocessing** (`src/shadowsense/data/loader.py`): 6-band ordering (`B02, B03, B04, B08, B11, B12`), reprojection, `validate_labels` (`clear=0, thick_cloud=1, thin_cloud=2, shadow=3, ignore=255`), nodata → `IGNORE`, train-only `compute_channel_stats`.
-- [x] **Manifest & SQLite registry** (`src/shadowsense/data/registry.py`): Parquet validation, SHA-256 verification, strict `roi_id` split isolation, deterministic `nested_train_groups`, SQLite foreign-key/check constraints.
-- [x] **Physics geometry module** (`src/shadowsense/geometry/projection.py`): No-wrap `shift`, CRS/affine-aware `compute_displacement_pixels`, height-sweep `prior` (`0.5–8.0 km`), missing/NaN angle fallback in `prior_batch`.
-- [x] **Models & losses** (`src/shadowsense/models/`): `UNet` & `ResNet18UNet` (`unet.py`), zero-initialized `ShadowFusion` & `ShadowSenseModel` supporting `B1`–`B6` (`fusion.py`), `MaskedSegmentationLoss` (`losses.py`), `verify_and_load_ssl_encoder` gate (`ssl.py`).
-- [x] **Evaluation & ROI bootstrap** (`src/shadowsense/evaluation/`): `ConfusionAccumulator` (`metrics.py`), `roi_bootstrap_ci` & `paired_roi_bootstrap` (`bootstrap.py`).
-- [x] **Inference, API & Dashboard**: `src/shadowsense/inference.py`, `api/app.py`, `dashboard/app.py`.
-- [x] **Unit & E2E tests** (`tests/`): All 16 tests pass via `pytest -v`.
+### Phase B — Core Engineering & Invariants (Weeks 3, 5, 6, 9) — **COMPLETE**
+- [x] Data loader, unpadding (`Window`), nodata mapping, Parquet/SQLite registry, WGS84 footprint audit, and `collect_run_provenance`
+- [x] Physics projection engine (`prior_with_support`), `ShadowFusion` NaN-safe fallback, `verify_and_load_ssl_encoder`, `MaskedSegmentationLoss`
+- [x] Exact 4×4 `ConfusionAccumulator`, paired ROI-cluster bootstrap, shared `inference.py`, FastAPI `api/app.py`, Streamlit `dashboard/app.py`
+- [x] All `30` unit/E2E tests in `tests/` + `6` audit unit tests in `docs/shadowsense_water_audit.py` pass
 
-### Phase C — Real Data Ingestion (Blueprint Week 2) — **COMPLETE (Starter Subset)**
-- [x] Build CloudSEN12+ ingestion module & CLI ([src/shadowsense/data/cloudsen12.py](src/shadowsense/data/cloudsen12.py), [scripts/ingest_cloudsen12.py](scripts/ingest_cloudsen12.py)) using `tacoreader.v1` streaming (`tacofoundation:cloudsen12-l2a` / `-l1c`).
-- [x] Verify exact CloudSEN12+ L2A 6-band indices `(1, 2, 3, 7, 10, 11)`, strip 512→509 bottom/right zero-padding, map `99` & `65535` nodata → `IGNORE=255`, and validate solar angles (`8.21°–74.36°` zenith, `0` invalid).
-- [x] Attach independent ESA WorldCover 10m (`lc10 == 80`) water masks from `tacofoundation:cloudsen12-extra` (`250/250` patches, `4,564,810` water pixels) for `E05`.
-- [x] Run `scripts/audit.py` on `manifests/cloudsen12_l2a_manifest.parquet` (`250` patches / `50` ROIs: `150 train`, `50 val`, `50 test`, `494.46 MB`, zero ROI/acquisition/content/footprint overlap, synced to `artifacts/cloudsen12_registry.db`).
-- [x] Ingest curated `2,000×2,000` CloudSEN12+ subset (`26` scenes: `12 train`, `8 val`, `6 test`, `104M` px, `valid_angle_rate=1.0`) into `manifests/cloudsen12_l2a_2000_manifest.parquet` for the controlled context study.
-- [ ] *(Optional)* Scale `509×509` or `2,000×2,000` subsets further (e.g., train a dedicated `B1_unet` on `2,000×2,000` scenes) and inspect predictions in `dashboard/app.py`.
+### Phase C — Real Data Ingestion (CloudSEN12+) — **COMPLETE**
+- [x] `509×509` pilot (`250` patches / `50` ROIs, `manifests/cloudsen12_l2a_manifest.parquet`)
+- [x] `2,000×2,000` context subset (`26` scenes, `manifests/cloudsen12_l2a_2000_manifest.parquet`)
+- [x] `509×509` fresh regional holdout (`125` patches / `25` unseen test ROIs, `manifests/cloudsen12_l2a_fresh_holdout_manifest.parquet`)
 
-### Phase D — Controlled Experiments `E01`–`E09` & Review Upgrades — **DONE**
-- [x] **Engineering Review Architecture & Security Upgrades**: Implemented bounded-memory streaming `prior_with_support` (`91.55 MiB` vs `503.54 MiB` stacked at `2,000×2,000`, `max_abs_diff=0.0`), 8-channel support-aware `ShadowFusion` with NaN-safe `torch.where` exact per-pixel fallback, `B5_support_only` & `B6_shuffled_cloud` controls, cross-split `sha256` + footprint checks, artifact path confinement, checkpoint schema gate, `clear_water_retention`, and corrected 15-source `Gbodjo et al. (2026)` literature matrix.
-- [x] **E01 (`B1_unet` 3 seeds)**: Trained `B1` at `25%` across `seeds 42, 43, 44` (`val` `0.2681–0.3079`, `test` `0.1995–0.2545`) and `10%/50%/100%` (`seed 42`) on `manifests/cloudsen12_l2a_manifest.parquet`.
-- [x] **E02 (`B2_ssl_unet`)**: Formally recorded **Deferred under §7.3 Checkpoint Gate** in `research/experiment_matrix.md` (no verified 6-band L2A MoCo/DeepCluster checkpoint; ImageNet/RGB weights rejected).
-- [x] **E03 (`B3`, `B4`, `B5`, `B5_support_only`) + `P1` Isolation (`scripts/run_audit_p1.py`)**: Completed unweighted (`configs/baseline.yaml`) and weighted+Dice (`w05`) comparisons + recall-matched `B1`, wrong-azimuth, shuffled-cloud, exact fallback (`0.0` diff), and `B4` residual diagnostics across `val` (`val_w05_25pct_3seeds.json`, `p1_diagnostics.json`) and locked `test` (`locked_test_509_w05.json`).
-- [x] **E04 (Label Curves — 10%, 25%, 50%, 100%)**: Completed 36 `w05` runs (`25% × 3 seeds` + `10%/50%/100% × seed 42`) evaluated under exact 4×4 `clear_water_retention`: `B3_hard_geometry` preserves `+26.4` pts on `test` (`34.12%` vs `7.69%`) and `+53.6` pts on `val` (`54.10%` vs `0.47%`), beating recall-matched `B1` and corrupted-direction controls across every seed.
-- [x] **E05 (Water / Dark Surfaces)**: Audited with exact 4×4 water confusion (`m[CLEAR,CLEAR]/m[CLEAR].sum()`) across `509×509` (`1.06M` val / `411k` test water px) and `2,000×2,000` (`19,750` val central clear-water px; `0` test central clear-water px -> `CWR = None`).
-- [x] **E06 (Height Sensitivity)**: Ran 7 validation sweeps in [eval_height_sensitivity.py](scripts/eval_height_sensitivity.py) (`artifacts/cloudsen12_eval/e06_height_sensitivity.json`): `mean_support` varies from `0.145` (`0.5–12 km`) to `0.389` (`0.5–4 km`) while `val_shadow_iou` stays tightly stable (`0.26766–0.26777` across `max`/`mean`/`weighted` and sparse/dense grids).
-- [x] **E07 (`B6_wrong_azimuth`, `B6_shuffled_cloud` & `B6_block_shuffled`)**: Evaluated on `509×509` (`val` & `test`) and inside the `2,000×2,000` OOF context study (`val` & `test`).
-- [x] **E08 / Leak-Free OOF Context Window Study (`selection_split="val"`)**:
-  - Dedicated `2,000×2,000` `B1_unet` weighted+Dice baseline ([baseline_2000_weighted.yaml](configs/baseline_2000_weighted.yaml)): `best_epoch=7`, `val_shadow_iou=0.3042`.
-  - 3-fold OOF `256/509/2,000` study with validation-only selection, `B6_block_shuffled`, and leave-one-scene-out sensitivity: on `val` (`8` scenes, `19,750` ref clear water), `B1=0.6788` (`64.65%` CWR), `B4=0.7276 → 0.7873 → 0.7831` (`71.92%` CWR), `B5_support_only=0.7945/0.7804`, `p >= 0.736` ([context_study_2000_oof.json](artifacts/cloudsen12_eval/context_study_2000_oof.json)). On locked `test` (`6` scenes, `0` central ref clear water -> `CWR = None`), `B1=0.3341`, `B4=0.3919 → 0.4434 (509px) → 0.0114 (2k)`, while controls `B5_support_only` (`0.3552/0.3757/0.0816`), `B6_shuffled_cloud` (`0.3844/0.3871/0.3626`), and `B6_block_shuffled` (`0.3873/0.3784/0.2984`) still match/beat `B4` (`p >= 0.196`) ([locked_test_2000_context_oof.json](artifacts/cloudsen12_eval/locked_test_2000_context_oof.json)).
-- [x] **E09 (CPU Profiling)**: Profiled streaming `509×509` CPU inference in `artifacts/cloudsen12_eval/cpu_profile.json` (`B1`: `323.1 ms/patch`, `1.93M` params; `B4`: `349.0 ms/patch` [+8.0%], `1.93M` params, `11.87 MB` peak Python alloc — down from `37.57 MB` before streaming).
-- [x] **External Baselines (`B0_sen2cor_scl` & `external_unetmobv2_v2`)**: Audited with native `SCL∈{0,1}→IGNORE` (`0.1659` val / `0.1827` test at `509×509`, `91.70%/98.41%` CWR; `0.1079` val / `0.0056` test at `2,000×2,000`, `92.58%/96.71%` CWR) and non-independent `unetmobv2_v2` reference (`0.6732`/`0.6390` at `509px`, `0.6599`/`0.7171` at `2,000px`).
-- [x] **Locked Test Evaluation**: Executed `scripts/evaluate.py --split test`, `scripts/eval_external_baselines.py --split test`, and `scripts/context_experiment.py --eval-split test` once after locking `val` protocol (`locked_test_509_w05.json`, `locked_test_509_b0.json`, `locked_test_2000_b0.json`, `locked_test_2000_context_oof.json`).
+### Phase D & Audit (`P0`–`P2`, `E01`–`E09`) — **COMPLETE ON CPU (Follow-ups in §4)**
+- [x] Completed `E01`, `E03`, `E04`, `E05`, `E06` (`100 m` B3 sweep), `E07`, `E08`/`2k` OOF (`selection_split="val"`), `E09`, `B0` SCL audit, `P1` isolation + cropped-cloud fallback, `sampling_seed` separation, and `25`-ROI fresh holdout (`E02` formally deferred under §7.3 Checkpoint Gate).
 
-### Phase E — Cleanup, Docs & Publication — **COMPLETE (Post-Audit)**
-- [x] Fix minor doc/CLI mismatch in `README.md` (`scripts/evaluate.py` uses `--checkpoints`, whereas `README.md` example previously showed `--models`).
-- [x] Add `scripts/run_phase_d.py` (with hash-verified atomic resume + `--sampling-seed` separation), `scripts/run_audit_p1.py`, `scripts/eval_external_baselines.py`, `scripts/generate_figures.py`, `scripts/demo.py`, and pinned `requirements.lock` (`80` packages).
-- [x] Update `README.md`, `RESEARCH_AND_EVALUATION_DOSSIER.md`, `HOW_IT_WORKS.md`, `plan.md`, and `research/pdf_compliance_verification.md` with exact 4×4 water retention, P0/P1/P2 audit fixes, seed-separated `sampling_seed=42` (`42/43/44`) results, cropped-source-cloud `P1` evidence, leak-free `selection_split="val"` 2k OOF results, and honest negative-control findings.
-- [x] Reproduce Phase E figures (`artifacts/figures/fig1..fig6.png`), fresh `25`-ROI confirmatory holdout (`fresh_holdout_25rois_eval.json`: `B3` `48.68%` CWR / `0.2656` IoU vs `B1_matched` `3.02%` / `0.2349`), `100 m` `E06` discretization sweep (`0.3688` IoU), pixel/budget tables (`budget_counts.json`), dual-side `B1` vs `B3` demo (`demo_b1_vs_b3_509.png`), and workshop manuscript draft ([research/manuscript_draft.md](research/manuscript_draft.md)).
-- [ ] *(External GPU / Data Scale Follow-up)* Scale `2,000×2,000` scenes (40+ ROIs) & multi-seed OOF sweeps on GPU, or pretrain a verified 6-band SSL encoder (`E02`).
+### Phase E — Publication, Demo & Docs — **COMPLETE**
+- [x] Generated `fig1..fig6.png`, `budget_counts.json`, `demo_b1_vs_b3_509.png`, `requirements.lock`, `RESEARCH_AND_EVALUATION_DOSSIER.md`, `HOW_IT_WORKS.md`, `research/pdf_compliance_verification.md`, and `research/manuscript_draft.md`.
 
 ---
 
-## 3. Recommended Next Tasks (Pick One)
-
-1. **Scale `2,000×2,000` ROIs & GPU Training:**  
-   Ingest 40+ full-context Sentinel-2 scenes (`manifests/cloudsen12_l2a_2000_manifest.parquet`) and train multi-seed OOF models on GPU to test whether larger training sets separate `B4_soft_residual` from `B5_support_only` and `B6_shuffled_cloud`.
-2. **Pretrain / Acquire Verified 6-Band L2A SSL Encoder (`E02`):**  
-   Pretrain a 6-band Sentinel-2 MoCo/DeepCluster encoder passing `verify_and_load_ssl_encoder` so `B2_ssl_unet` can be un-deferred.
-3. **Commit & Push Post-Audit Engineering, Re-evaluation & Publication Deliverables:**  
-   Optionally commit and push all `P0`/`P1`/`P2` Build Audit fixes, regenerated metrics/figures, `requirements.lock`, and updated documentation when ready.
-
----
-
-## 4. How Big Is the Sentinel-2 Dataset & Which APIs Can We Use?
+## 6. How Big Is the Sentinel-2 Dataset & Which APIs Can We Use?
 
 ### A. Sentinel-2 Mission Archive vs. CloudSEN12 Benchmark
 

@@ -323,8 +323,12 @@ def evaluate_fresh_holdout(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Ingest & evaluate frozen pilot models on 25 fresh unseen test ROIs.")
+    parser = argparse.ArgumentParser(description="Ingest & evaluate frozen pilot models on fresh unseen test ROIs.")
     parser.add_argument("--manifest", type=Path, default=Path("manifests/cloudsen12_l2a_fresh_holdout_manifest.parquet"))
+    parser.add_argument("--output-dir", type=Path, default=Path("data_cache/cloudsen12_l2a_fresh_holdout"))
+    parser.add_argument("--db", type=Path, default=Path("artifacts/cloudsen12_fresh_holdout_registry.db"))
+    parser.add_argument("--extra-exclude", type=Path, nargs="*", default=[])
+    parser.add_argument("--seed", type=int, default=101)
     parser.add_argument("--runs-dir", type=Path, default=Path("artifacts/cloudsen12_runs_w05"))
     parser.add_argument("--p1-diag", type=Path, default=Path("artifacts/cloudsen12_eval/p1_diagnostics.json"))
     parser.add_argument("--output", type=Path, default=Path("artifacts/cloudsen12_eval/fresh_holdout_25rois_eval.json"))
@@ -338,9 +342,13 @@ def main() -> None:
             existing_manifests=[
                 Path("manifests/cloudsen12_l2a_manifest.parquet"),
                 Path("manifests/cloudsen12_l2a_2000_manifest.parquet"),
+                *args.extra_exclude,
             ],
+            output_dir=args.output_dir,
             manifest_path=args.manifest,
+            db_path=args.db,
             n_fresh_rois=args.n_rois,
+            seed=args.seed,
         )
 
     payload = evaluate_fresh_holdout(

@@ -463,8 +463,15 @@ def main() -> None:
 
     budget_summary: dict[str, Any] = {}
     if not args.skip_audit:
+        from shadowsense.data.registry import get_git_revision
+
         m509 = Path("manifests/cloudsen12_l2a_manifest.parquet")
         m2k = Path("manifests/cloudsen12_l2a_2000_manifest.parquet")
+        budget_summary["provenance"] = {
+            "code_revision": get_git_revision(),
+            "manifests": [str(p) for p in (m509, m2k) if p.exists()],
+            "seed": 42,
+        }
         if m509.exists():
             budget_summary["cloudsen12_509"] = audit_manifest(m509, db_path=None, verify_checksums=False)
         if m2k.exists():
