@@ -1,8 +1,8 @@
 # ShadowSense AI — Complete Project Status, Oversight & Re-Execution Plan
 
-> **Last audited:** 2026-12-29 (Commit `6d9b5f7` on `main` | `ShadowSense_AI_Engineering_Review.pdf` & `ShadowSense_AI_Build_Audit.pdf`)  
+> **Last audited:** 2026-12-30 (`ShadowSense_AI_Progress_Review.pdf` diagnostics executed via [scripts/run_progress_review_checks.py](scripts/run_progress_review_checks.py) → [progress_review_diagnostics.json](artifacts/cloudsen12_eval/progress_review_diagnostics.json))  
 > **Verification baseline:** `pytest -v` (`30 passed, 0 failed`) + `docs/shadowsense_water_audit.py` (`6 tests OK`).  
-> **Documentation:** [HOW_IT_WORKS.md](HOW_IT_WORKS.md) | [RESEARCH_AND_EVALUATION_DOSSIER.md](RESEARCH_AND_EVALUATION_DOSSIER.md) | [Engineering & Audit Verification](research/pdf_compliance_verification.md) | [Manuscript Draft](research/manuscript_draft.md) | [requirements.lock](requirements.lock)
+> **Documentation:** [Expert Project Audit](PROJECT_AUDIT.md) | [HOW_IT_WORKS.md](HOW_IT_WORKS.md) | [RESEARCH_AND_EVALUATION_DOSSIER.md](RESEARCH_AND_EVALUATION_DOSSIER.md) | [Engineering & Audit Verification](research/pdf_compliance_verification.md) | [Manuscript Draft](research/manuscript_draft.md) | [requirements.lock](requirements.lock)
 
 ---
 

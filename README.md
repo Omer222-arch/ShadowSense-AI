@@ -3,7 +3,7 @@
 Physics-guided, label-efficient cloud shadow segmentation for Sentinel-2 imagery.
 
 > **New to the project?** Read [HOW_IT_WORKS.md](HOW_IT_WORKS.md) for a plain-English, end-to-end walkthrough of how Sentinel-2 data, sunlight geometry, AI models, and controls work together.  
-> **Research & Audit Docs:** [Project Status & Re-Run Plan](plan.md) | [Technical & Evaluation Dossier](RESEARCH_AND_EVALUATION_DOSSIER.md) | [Engineering & Build Audit Verification](research/pdf_compliance_verification.md) | [Manuscript Draft](research/manuscript_draft.md) | [Demo Script](scripts/demo.py) | [Figure Generator](scripts/generate_figures.py) | [Pinned Lockfile](requirements.lock)
+> **Research & Audit Docs:** [Expert Project Audit](PROJECT_AUDIT.md) | [Project Status & Re-Run Plan](plan.md) | [Technical & Evaluation Dossier](RESEARCH_AND_EVALUATION_DOSSIER.md) | [Engineering & Build Audit Verification](research/pdf_compliance_verification.md) | [Manuscript Draft](research/manuscript_draft.md) | [Demo Script](scripts/demo.py) | [Figure Generator](scripts/generate_figures.py) | [Pinned Lockfile](requirements.lock)
 
 ## Problem and Scope
 
