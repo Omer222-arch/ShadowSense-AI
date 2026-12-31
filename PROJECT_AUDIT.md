@@ -315,4 +315,18 @@ All `6/6` pairs across the `4` real Parquet manifests (`pilot_509`, `ctx_2000`, 
 | **`confirm_15_test`** (`5/15`, `608,979`) | 0.2410 | 0.1728 | 44 | 0.1844 / 0.6589 / 0.08% | 0.1991 / 0.6327 / 68.45% | **0.2054 / 0.6428 / 76.18%** | 0.1990 / 0.6402 / 69.20% | `[-0.0091, +0.0209]` |
 
 **Key Defensible Takeaway (per Progress Review p. 6):**
-In two new, strictly disjoint geographic samples (`25` and `15` ROIs), `B3_hard_geometry` (with no additional trainable parameters, `500 m` height default, `+14.45 ms` CPU overhead) improves mean clear-water retention and shadow IoU over a validation-matched U-Net. However, **a zero-geometry `scene_cloudiness` rule (`mean_cloud_prob < 0.1`) matches or beats `B3` on `509 val` (`s42/s44`) and `15-ROI confirm` (`s42/s44`)**, and block-shuffled controls match `B3` on `15-ROI confirm`. Therefore, the strongest current empirical driver is suppressing false shadows on mostly clear scenes, while the independent benefit of precise solar alignment remains uncertain.
+In two new, strictly disjoint geographic samples (`25` and `15` ROIs), `B3_hard_geometry` (with no additional trainable parameters, `500 m` height default, `+14.45 ms` CPU overhead in initial `E09` run / `398.72 ms` in rerun) improves mean clear-water retention and shadow IoU over a validation-matched U-Net. However, **a zero-geometry `scene_cloudiness` rule (`mean_cloud_prob < 0.1`) matches or beats `B3` on `509 val` (`s42/s44`) and `15-ROI confirm` (`s42/s44`)**, and block-shuffled controls match `B3` on `15-ROI confirm`. Therefore, the strongest current empirical driver is suppressing false shadows on mostly clear scenes, while the independent benefit of precise solar alignment remains uncertain.
+
+### 8.3 Pooled 3-Seed Shared-ROI Uncertainty, Supported-Area Isolation & Replay Root Cause
+
+1. **Shared-Seed-Set Pooled ROI-Cluster Uncertainty (`n_bootstrap = 500`, `seeds 42–44` summed per ROI):**
+
+| Split (`water_rois / total`) | `B3` IoU vs `B1m` (`95% CI`, `p`) | `B3` CWR (`95% CI`) | `CWR Δ` vs `B1m` (`95% CI`) | `Recall Δ` vs `B1m` (`95% CI`) | `CWR Δ` vs `B3_block_shuf` (`95% CI`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`pilot_509_val`** (`7/10`) | `0.3392` vs `0.2860` (`+0.0531 [-0.0123, +0.0834], p=0.460`) | `54.10% [15.90%, 54.84%]` | `+53.58 pp [-1.91, +54.73]` | `+0.0000 [-0.0171, +0.0126]` | `+27.70 pp [0.00, +28.27]` |
+| **`pilot_509_test`** (`3/10`) | `0.2318` vs `0.2287` (`+0.0030 [-0.0143, +0.0150], p=0.936`) | `34.12% [2.41%, 37.20%]` | `+26.31 pp [-3.27, +28.94]` | `-0.0079 [-0.0352, +0.0154]` | `+14.75 pp [0.00, +16.19]` |
+| **`fresh_25_test`** (`12/25`) | `0.2650` vs `0.2345` (`+0.0304 [-0.0058, +0.0601], p=0.148`) | `48.68% [15.40%, 64.25%]` | **`+45.67 pp [+4.82, +64.12]`** | `-0.0254 [-0.0610, +0.0016]` | `+6.75 pp [-1.63, +31.56]` |
+| **`confirm_15_test`** (`5/15`) | `0.2013` vs `0.1823` (`+0.0190 [-0.0193, +0.0565], p=0.712`) | `60.08% [4.46%, 61.59%]` | **`+59.98 pp [+1.20, +61.58]`** | `-0.0112 [-0.0562, +0.0176]` | `-0.21 pp [-0.24, +1.50]` |
+
+2. **Supported-Area-Only (`support > 0`, `s42`) Isolation:** Inside pixels where geometry is active (`support > 0`), `B3_hard_geometry` CWR reaches **`71.63%`** (`509 val`), **`70.01%`** (`509 test`), **`71.37%`** (`fresh 25`), and **`91.80%`** (`confirm 15`) vs. `B1_val_matched` (`0.58%`, `27.49%`, `8.25%`, `0.07%`) and `B3_block_shuffle_s42` (`38.23%`, `49.41%`, `62.47%`, `93.40%`).
+3. **Exact Wide-Context Replay Divergence (`git diff 0901c7e 982d01b`):** The Dec 26 vs. Dec 29 change in `locked_test_2000_context_oof.json` (`B5_zero_prior`: `33.43% -> 2.52%`; `B4 2000`: `33.43% -> 1.14%`) occurred at the exact stage in `scripts/context_experiment.py` where `982d01b` switched `_fit_fusion_state` checkpoint selection from `eval_items` (`test`-leaked selection) to `val_items` (`selection_split="val"`), exposing `B4`'s OOD calibration collapse while `B1_unet` (`33.41%`) remained invariant.

@@ -156,6 +156,77 @@ def _apply_hard_penalty(
     return np.argmax(adj, axis=0).astype(np.uint8), pen_count
 
 
+def roi_cwr_and_recall_bootstrap(
+    acc_a: ConfusionAccumulator,
+    acc_b: ConfusionAccumulator,
+    n_bootstrap: int = 500,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Paired ROI-cluster bootstrap for CWR (water-bearing ROIs) and shadow recall."""
+    common_rois = sorted(set(acc_a.roi_confusions.keys()) & set(acc_b.roi_confusions.keys()))
+    water_rois = [
+        r
+        for r in common_rois
+        if int(acc_a.roi_water_confusions[r][CLEAR].sum()) > 0
+        and int(acc_b.roi_water_confusions[r][CLEAR].sum()) > 0
+    ]
+
+    def _rec(cm: np.ndarray) -> float:
+        tp = float(cm[SHADOW, SHADOW])
+        den = float(cm[SHADOW, :].sum())
+        return tp / den if den > 0 else 0.0
+
+    def _cwr(wm: np.ndarray) -> float | None:
+        den = float(wm[CLEAR, :].sum())
+        return float(wm[CLEAR, CLEAR] / den) if den > 0 else None
+
+    rec_a_pt = _rec(sum(acc_a.roi_confusions[r] for r in common_rois))
+    rec_b_pt = _rec(sum(acc_b.roi_confusions[r] for r in common_rois))
+    rng = np.random.default_rng(seed)
+    rec_diffs: list[float] = []
+    n_r = len(common_rois)
+    for _ in range(n_bootstrap):
+        idx = rng.integers(0, n_r, size=n_r)
+        cm_a = sum(acc_a.roi_confusions[common_rois[i]] for i in idx)
+        cm_b = sum(acc_b.roi_confusions[common_rois[i]] for i in idx)
+        rec_diffs.append(_rec(cm_b) - _rec(cm_a))
+
+    cwr_out: dict[str, Any] = {"n_water_rois": len(water_rois), "cwr_b_ci": None, "cwr_diff_ci": None}
+    if water_rois:
+        wm_a_pt = sum(acc_a.roi_water_confusions[r] for r in water_rois)
+        wm_b_pt = sum(acc_b.roi_water_confusions[r] for r in water_rois)
+        cwr_a_pt = _cwr(wm_a_pt)
+        cwr_b_pt = _cwr(wm_b_pt)
+        cwr_b_boots: list[float] = []
+        cwr_diff_boots: list[float] = []
+        n_w = len(water_rois)
+        for _ in range(n_bootstrap):
+            idx = rng.integers(0, n_w, size=n_w)
+            wma = sum(acc_a.roi_water_confusions[water_rois[i]] for i in idx)
+            wmb = sum(acc_b.roi_water_confusions[water_rois[i]] for i in idx)
+            ca, cb = _cwr(wma), _cwr(wmb)
+            if ca is not None and cb is not None:
+                cwr_b_boots.append(cb)
+                cwr_diff_boots.append(cb - ca)
+        cwr_out = {
+            "n_water_rois": len(water_rois),
+            "cwr_a_point": cwr_a_pt,
+            "cwr_b_point": cwr_b_pt,
+            "cwr_b_ci": [float(np.percentile(cwr_b_boots, 2.5)), float(np.percentile(cwr_b_boots, 97.5))],
+            "cwr_diff_point": (cwr_b_pt - cwr_a_pt) if (cwr_a_pt is not None and cwr_b_pt is not None) else None,
+            "cwr_diff_ci": [float(np.percentile(cwr_diff_boots, 2.5)), float(np.percentile(cwr_diff_boots, 97.5))],
+        }
+
+    return {
+        "n_rois": n_r,
+        "recall_a_point": rec_a_pt,
+        "recall_b_point": rec_b_pt,
+        "recall_diff_point": rec_b_pt - rec_a_pt,
+        "recall_diff_ci": [float(np.percentile(rec_diffs, 2.5)), float(np.percentile(rec_diffs, 97.5))],
+        **cwr_out,
+    }
+
+
 def _metrics_brief(acc: ConfusionAccumulator) -> dict[str, Any]:
     m = acc.compute()
     water_rois = sum(
@@ -200,6 +271,10 @@ def evaluate_cohort_controls(
         "B3_hard_geometry": ConfusionAccumulator(),
         "B3_wrong_azimuth": ConfusionAccumulator(),
         "B3_scene_cloudiness": ConfusionAccumulator(),
+        "sup_only_B1_val_matched": ConfusionAccumulator(),
+        "sup_only_B3_hard_geometry": ConfusionAccumulator(),
+        "sup_only_B3_wrong_azimuth": ConfusionAccumulator(),
+        "sup_only_B3_block_shuffle_s42": ConfusionAccumulator(),
     }
     for ss in shuffle_seeds:
         accs[f"B3_block_shuffle_s{ss}"] = ConfusionAccumulator()
@@ -278,6 +353,12 @@ def evaluate_cohort_controls(
         accs["B3_wrong_azimuth"].update(pred_rev, sample.label, roi_id=sample.roi_id, water_mask=water_mask)
         accs["B3_scene_cloudiness"].update(pred_const, sample.label, roi_id=sample.roi_id, water_mask=water_mask)
 
+        # Supported-area only (support > 0): isolates direction effect where geometry actually acts
+        sup_lbl = np.where(sup > 0.0, sample.label, 255).astype(np.uint8)
+        accs["sup_only_B1_val_matched"].update(pred_b1_m, sup_lbl, roi_id=sample.roi_id, water_mask=water_mask)
+        accs["sup_only_B3_hard_geometry"].update(pred_b3, sup_lbl, roi_id=sample.roi_id, water_mask=water_mask)
+        accs["sup_only_B3_wrong_azimuth"].update(pred_rev, sup_lbl, roi_id=sample.roi_id, water_mask=water_mask)
+
         for ss in shuffle_seeds:
             sc = block_shuffle_cloud_map(cloud_p, block_size=block_size, seed=ss)
             pr_sh, _ = prior_with_support(
@@ -293,6 +374,10 @@ def evaluate_cohort_controls(
             accs[f"B3_block_shuffle_s{ss}"].update(
                 pred_sh, sample.label, roi_id=sample.roi_id, water_mask=water_mask
             )
+            if ss == shuffle_seeds[0]:
+                accs["sup_only_B3_block_shuffle_s42"].update(
+                    pred_sh, sup_lbl, roi_id=sample.roi_id, water_mask=water_mask
+                )
 
         if np.any(sample.valid_mask):
             sv = sup[sample.valid_mask]
@@ -347,7 +432,16 @@ def evaluate_cohort_controls(
             "b3_vs_wrong_azimuth": boot_b3_vs_rev,
             "b3_vs_block_shuffle": boot_b3_vs_bsh,
         },
+        "regional_cwr_and_recall_uncertainty": {
+            "b3_vs_b1_val_matched": roi_cwr_and_recall_bootstrap(
+                accs["B1_val_matched"], accs["B3_hard_geometry"], n_bootstrap=500, seed=42
+            ),
+            "b3_vs_block_shuffle": roi_cwr_and_recall_bootstrap(
+                accs[f"B3_block_shuffle_s{shuffle_seeds[0]}"], accs["B3_hard_geometry"], n_bootstrap=500, seed=42
+            ),
+        },
         "loo_b3_minus_b1_matched_range": [float(min(loo_deltas)), float(max(loo_deltas))] if loo_deltas else [],
+        "_raw_accs": accs,
     }
 
 
@@ -435,11 +529,14 @@ def main() -> None:
 
     print("4. Evaluating val-matched B1, B3, reversed, block-shuffle, and scene-cloudiness controls...", flush=True)
     cohort_results: dict[str, dict[str, Any]] = {}
+    pooled_3seed: dict[str, Any] = {}
     for split_name, sdf in splits.items():
         cohort_results[split_name] = {}
+        seed_accs: list[dict[str, ConfusionAccumulator]] = []
         for seed in (42, 43, 44):
             ckpt = w05_dir / f"w05_baseline_unet_b1_f25_s{seed}/best.pt"
             res = evaluate_cohort_controls(sdf, ckpt, val_matched_bias=val_biases[seed])
+            seed_accs.append(res.pop("_raw_accs"))
             cohort_results[split_name][f"s{seed}"] = res
             mb1 = res["metrics"]["B1_val_matched"]
             mb3 = res["metrics"]["B3_hard_geometry"]
@@ -451,11 +548,48 @@ def main() -> None:
                 flush=True,
             )
 
+        # Shared-seed-set pooled ROI-cluster bootstrap across seeds 42-44
+        pooled_accs: dict[str, ConfusionAccumulator] = {}
+        for arm_key in ("B1_val_matched", "B3_hard_geometry", "B3_wrong_azimuth", "B3_block_shuffle_s42", "B3_scene_cloudiness"):
+            pa = ConfusionAccumulator()
+            for r in sorted(seed_accs[0][arm_key].roi_confusions.keys()):
+                pa.roi_confusions[r] = sum(sa[arm_key].roi_confusions[r] for sa in seed_accs)
+                pa.roi_water_confusions[r] = sum(sa[arm_key].roi_water_confusions[r] for sa in seed_accs)
+            pa.global_confusion = sum(pa.roi_confusions.values())
+            pa.water_confusion = sum(pa.roi_water_confusions.values())
+            pooled_accs[arm_key] = pa
+
+        pooled_3seed[split_name] = {
+            "pooled_metrics": {k: _metrics_brief(v) for k, v in pooled_accs.items()},
+            "paired_shadow_iou": {
+                "b3_vs_b1_val_matched": paired_roi_bootstrap(
+                    pooled_accs["B1_val_matched"].roi_confusions,
+                    pooled_accs["B3_hard_geometry"].roi_confusions,
+                    n_bootstrap=500,
+                    seed=42,
+                ),
+                "b3_vs_block_shuffle": paired_roi_bootstrap(
+                    pooled_accs["B3_block_shuffle_s42"].roi_confusions,
+                    pooled_accs["B3_hard_geometry"].roi_confusions,
+                    n_bootstrap=500,
+                    seed=42,
+                ),
+            },
+            "regional_cwr_and_recall_uncertainty": {
+                "b3_vs_b1_val_matched": roi_cwr_and_recall_bootstrap(
+                    pooled_accs["B1_val_matched"], pooled_accs["B3_hard_geometry"], n_bootstrap=500, seed=42
+                ),
+                "b3_vs_block_shuffle": roi_cwr_and_recall_bootstrap(
+                    pooled_accs["B3_block_shuffle_s42"], pooled_accs["B3_hard_geometry"], n_bootstrap=500, seed=42
+                ),
+            },
+        }
+
     payload = {
         "provenance": collect_run_provenance(
             manifests["pilot_509"],
             pilot_df,
-            transforms=["val_matched_bias", "block_shuffle_16px", "scene_cloudiness_control"],
+            transforms=["val_matched_bias", "block_shuffle_16px", "scene_cloudiness_control", "supported_only_subset", "pooled_3seed_shared_roi_bootstrap"],
             seed=42,
             extra={"val_matched_biases": val_biases, "hard_mask_penalty": 10000.0},
         ),
@@ -463,6 +597,7 @@ def main() -> None:
         "unet_architecture": unet_info,
         "b3_cpu_latency": b3_lat,
         "cohort_controls": cohort_results,
+        "pooled_3seed_shared_roi": pooled_3seed,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
