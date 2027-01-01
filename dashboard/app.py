@@ -117,7 +117,7 @@ def _run_remote_dashboard(api_url: str) -> None:
 
         try:
             patches_resp = _api_get_json(api_url, "/patches?limit=500", timeout=20.0)
-            patches = patches_resp.get("patches", [])
+            patches = patches_resp.get("items", patches_resp.get("patches", []))
         except Exception as exc:
             st.error(f"Failed to list patches: {exc}")
             return
@@ -130,7 +130,12 @@ def _run_remote_dashboard(api_url: str) -> None:
         split = st.selectbox("Split", options=sorted(df_p["split"].unique().tolist()), index=0)
         split_df = df_p[df_p["split"] == split]
         patch_id = st.selectbox("Patch ID", options=split_df["patch_id"].astype(str).tolist())
-        model_id = st.text_input("Model ID", value=os.getenv("SHADOWSENSE_DEFAULT_MODEL", "baseline_unet_b1_f100_s42"))
+        default_models = ["baseline_unet_b1_f100_s42", "hard_geometry_b3_f100_s42"]
+        model_choice = st.selectbox("Model checkpoint", options=default_models + ["Custom..."], index=0)
+        if model_choice == "Custom...":
+            model_id = st.text_input("Custom Model ID", value=os.getenv("SHADOWSENSE_DEFAULT_MODEL", "baseline_unet_b1_f100_s42"))
+        else:
+            model_id = model_choice
         include_eval = st.checkbox("Include evaluation metrics (if labels exist)", value=True)
         run_btn = st.button("Run Inference", type="primary", use_container_width=True)
 

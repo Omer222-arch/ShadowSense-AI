@@ -6,7 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     SHADOWSENSE_MANIFEST=manifests/smoke_manifest.parquet \
-    SHADOWSENSE_RUNS_DIR=artifacts/runs \
+    SHADOWSENSE_MODELS_DIR=artifacts/runs \
     SHADOWSENSE_ARTIFACTS_DIR=artifacts
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -17,12 +17,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY pyproject.toml README.md ./
 COPY src ./src
 COPY api ./api
-COPY manifests/smoke_manifest.parquet ./manifests/smoke_manifest.parquet
+COPY scripts ./scripts
 
 RUN pip install --upgrade pip && \
-    pip install --extra-index-url https://download.pytorch.org/whl/cpu -e .
-
-RUN mkdir -p artifacts/runs artifacts/exports
+    pip install --extra-index-url https://download.pytorch.org/whl/cpu -e . && \
+    mkdir -p artifacts/runs artifacts/exports && \
+    python scripts/init_demo_container.py
 
 EXPOSE 7860
 
