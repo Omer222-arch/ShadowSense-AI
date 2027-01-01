@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+import os
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from rasterio.io import MemoryFile
 import streamlit as st
 
 from shadowsense.data.loader import CLEAR, IGNORE, SHADOW, THICK_CLOUD, THIN_CLOUD
@@ -80,12 +83,142 @@ def _plot_raster(
     return fig
 
 
+def _api_get_json(base_url: str, path: str, timeout: float = 30.0) -> dict:
+    req = urllib.request.Request(f"{base_url.rstrip('/')}{path}", method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _api_get_bytes(base_url: str, path: str, timeout: float = 60.0) -> bytes:
+    req = urllib.request.Request(f"{base_url.rstrip('/')}{path}", method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _api_post_json(base_url: str, path: str, payload: dict, timeout: float = 120.0) -> dict:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}{path}",
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _run_remote_dashboard(api_url: str) -> None:
+    """Separated-deployment mode: Streamlit frontend calling remote FastAPI backend."""
+    with st.sidebar:
+        try:
+            health = _api_get_json(api_url, "/health", timeout=10.0)
+            st.success(f"Backend connected ({health.get('status', 'ok')})")
+        except Exception as exc:
+            st.error(f"Cannot reach backend `{api_url}`: {exc}")
+            return
+
+        try:
+            patches_resp = _api_get_json(api_url, "/patches?limit=500", timeout=20.0)
+            patches = patches_resp.get("patches", [])
+        except Exception as exc:
+            st.error(f"Failed to list patches: {exc}")
+            return
+
+        if not patches:
+            st.warning("Backend returned no patches.")
+            return
+
+        df_p = pd.DataFrame(patches)
+        split = st.selectbox("Split", options=sorted(df_p["split"].unique().tolist()), index=0)
+        split_df = df_p[df_p["split"] == split]
+        patch_id = st.selectbox("Patch ID", options=split_df["patch_id"].astype(str).tolist())
+        model_id = st.text_input("Model ID", value=os.getenv("SHADOWSENSE_DEFAULT_MODEL", "baseline_unet_b1_f100_s42"))
+        include_eval = st.checkbox("Include evaluation metrics (if labels exist)", value=True)
+        run_btn = st.button("Run Inference", type="primary", use_container_width=True)
+
+    patch_row = split_df[split_df["patch_id"].astype(str) == patch_id].iloc[0]
+    az_str = "missing" if pd.isna(patch_row.get("sun_azimuth")) else f"{float(patch_row['sun_azimuth']):.1f}°"
+    zen_str = "missing" if pd.isna(patch_row.get("sun_zenith")) else f"{float(patch_row['sun_zenith']):.1f}°"
+    st.markdown(f"**SHADOWSENSE (Remote API)** / Patch: `{patch_id}` / Model: `{model_id}` / Solar Azimuth: `{az_str}`, Zenith: `{zen_str}`")
+
+    if not run_btn and "last_remote_inference" not in st.session_state:
+        st.info("Select a patch and click **Run Inference** to query the FastAPI backend.")
+        return
+
+    if run_btn:
+        with st.spinner("Running remote inference on FastAPI backend..."):
+            try:
+                res = _api_post_json(
+                    api_url,
+                    "/predict",
+                    {"patch_id": patch_id, "model_id": model_id, "include_eval": include_eval},
+                )
+                mask_bytes = _api_get_bytes(api_url, f"/artifacts/{res['mask_artifact']}")
+                prob_bytes = _api_get_bytes(api_url, f"/artifacts/{res['probability_artifact']}")
+                with MemoryFile(mask_bytes) as mf:
+                    with mf.open() as src:
+                        pred_mask = src.read(1)
+                        b = src.bounds
+                        extent = (b.left, b.right, b.bottom, b.top)
+                with MemoryFile(prob_bytes) as pf:
+                    with pf.open() as src:
+                        shadow_prob = src.read(1)
+                st.session_state["last_remote_inference"] = (res, pred_mask, shadow_prob, mask_bytes, prob_bytes, extent)
+            except urllib.error.HTTPError as exc:
+                st.error(f"Backend HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')}")
+                return
+            except Exception as exc:
+                st.error(f"Remote inference failed: {exc}")
+                return
+
+    res, pred_mask, shadow_prob, mask_bytes, prob_bytes, extent = st.session_state["last_remote_inference"]
+    if res.get("geometry_status") in {"spectral_fallback", "spectral_only"}:
+        st.warning(f"Geometry unavailable / spectral-only mode: {res.get('geometry_reason')}")
+    else:
+        st.success(f"Complete ({res.get('run_id')}): {res.get('geometry_reason')}")
+    if res.get("partial_context") and res.get("partial_context_warning"):
+        st.warning(f"Partial context: {res['partial_context_warning']}")
+
+    legend_str = "0:Clear(Green) 1:Thick(White) 2:Thin(Cyan) 3:Shadow(Purple) 255:Nodata(Dark)"
+    col1, col2 = st.columns(2)
+    with col1:
+        st.pyplot(_plot_raster(pred_mask, "Predicted Segmentation Mask", extent=extent, is_categorical=True, legend_note=legend_str))
+    with col2:
+        st.pyplot(_plot_raster(shadow_prob, "Shadow Model Score (Uncalibrated)", extent=extent, cmap="plasma"))
+
+    st.divider()
+    m1, m2, m3, m4, m5 = st.columns(5)
+    ev = res.get("eval_metrics") or {}
+    m1.metric("Shadow IoU", f"{ev['shadow_iou']:.3f}" if "shadow_iou" in ev else "N/A")
+    m2.metric("Precision / Recall", f"{ev['shadow_precision']:.2f} / {ev['shadow_recall']:.2f}" if "shadow_precision" in ev else "N/A")
+    cwr = ev.get("clear_water_retention")
+    m3.metric("Clear-Water Retention", f"{cwr:.1%}" if cwr is not None else "N/A")
+    m4.metric("Context Support", f"{res.get('context_coverage', 0.0):.1%}")
+    m5.metric("Valid Pixels", f"{res.get('valid_pixels', 0):,}")
+
+    exp1, exp2, exp3 = st.columns(3)
+    with exp1:
+        st.download_button("Export Predicted Mask (GeoTIFF)", data=mask_bytes, file_name=f"{res['mask_artifact']}.tif", mime="image/tiff")
+    with exp2:
+        st.download_button("Export Shadow Score (GeoTIFF)", data=prob_bytes, file_name=f"{res['probability_artifact']}.tif", mime="image/tiff")
+    with exp3:
+        st.download_button("Export Run Metadata (JSON)", data=json.dumps(res, indent=2), file_name=f"meta-{res['run_id']}.json", mime="application/json")
+
+
 def main() -> None:
     st.title("SHADOWSENSE AI")
     st.caption("Physics-guided, label-efficient Sentinel-2 cloud shadow segmentation")
 
+    default_api = os.getenv("SHADOWSENSE_API_URL", "").strip()
     with st.sidebar:
         st.header("Configuration")
+        api_url = st.text_input("Backend API URL (optional)", value=default_api, help="Set to FastAPI URL (e.g. Hugging Face Space) for separated deployment; leave empty for local mode.").strip()
+
+    if api_url:
+        _run_remote_dashboard(api_url)
+        return
+
+    with st.sidebar:
         manifest_path = Path(st.text_input("Manifest path", value="manifests/smoke_manifest.parquet"))
         models_dir = Path(st.text_input("Runs directory", value="artifacts/runs"))
         artifacts_dir = Path(st.text_input("Artifacts directory", value="artifacts"))

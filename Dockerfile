@@ -1,0 +1,28 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    SHADOWSENSE_MANIFEST=manifests/smoke_manifest.parquet \
+    SHADOWSENSE_RUNS_DIR=artifacts/runs \
+    SHADOWSENSE_ARTIFACTS_DIR=artifacts
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY pyproject.toml README.md ./
+COPY src ./src
+COPY api ./api
+COPY manifests/smoke_manifest.parquet ./manifests/smoke_manifest.parquet
+
+RUN pip install --upgrade pip && \
+    pip install --extra-index-url https://download.pytorch.org/whl/cpu -e .
+
+RUN mkdir -p artifacts/runs artifacts/exports
+
+EXPOSE 7860
+
+CMD ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "7860"]

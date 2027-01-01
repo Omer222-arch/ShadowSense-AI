@@ -10,6 +10,7 @@ from typing import Any
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -37,6 +38,15 @@ def create_app(
         title="ShadowSense AI Inference Service",
         version="0.1.0",
         description="Local inference and artifact registry service (training remains offline).",
+    )
+    cors_origins_raw = os.getenv("SHADOWSENSE_CORS_ORIGINS", "*")
+    cors_origins = [o.strip() for o in cors_origins_raw.split(",") if o.strip()] or ["*"]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
 
     m_path = Path(manifest_path or os.environ.get("SHADOWSENSE_MANIFEST", "manifests/smoke_manifest.parquet"))
