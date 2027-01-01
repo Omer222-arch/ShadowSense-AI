@@ -15,9 +15,7 @@ import pandas as pd
 from rasterio.io import MemoryFile
 import streamlit as st
 
-from shadowsense.data.loader import CLEAR, IGNORE, SHADOW, THICK_CLOUD, THIN_CLOUD
-from shadowsense.data.registry import load_manifest
-from shadowsense.inference import run_patch_inference
+CLEAR, THICK_CLOUD, THIN_CLOUD, SHADOW, IGNORE = 0, 1, 2, 3, 255
 
 st.set_page_config(page_title="ShadowSense AI", layout="wide")
 
@@ -210,13 +208,21 @@ def main() -> None:
     st.caption("Physics-guided, label-efficient Sentinel-2 cloud shadow segmentation")
 
     default_api = os.getenv("SHADOWSENSE_API_URL", "").strip()
+    if not default_api:
+        try:
+            default_api = str(st.secrets.get("SHADOWSENSE_API_URL", "")).strip()
+        except Exception:
+            default_api = ""
     with st.sidebar:
         st.header("Configuration")
-        api_url = st.text_input("Backend API URL (optional)", value=default_api, help="Set to FastAPI URL (e.g. Hugging Face Space) for separated deployment; leave empty for local mode.").strip()
+        api_url = st.text_input("Backend API URL (optional)", value=default_api, help="Set to FastAPI URL (e.g. Render backend URL) for separated deployment; leave empty for local mode.").strip()
 
     if api_url:
         _run_remote_dashboard(api_url)
         return
+
+    from shadowsense.data.registry import load_manifest
+    from shadowsense.inference import run_patch_inference
 
     with st.sidebar:
         manifest_path = Path(st.text_input("Manifest path", value="manifests/smoke_manifest.parquet"))
