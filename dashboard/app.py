@@ -221,8 +221,16 @@ def main() -> None:
         _run_remote_dashboard(api_url)
         return
 
-    from shadowsense.data.registry import load_manifest
-    from shadowsense.inference import run_patch_inference
+    try:
+        from shadowsense.data.registry import load_manifest
+        from shadowsense.inference import run_patch_inference
+    except ImportError:
+        st.info(
+            "Running in remote frontend mode. Enter your deployed FastAPI **Backend API URL** "
+            "(e.g. `https://<your-render-service>.onrender.com`) in the sidebar or set "
+            "`SHADOWSENSE_API_URL` in Streamlit Secrets."
+        )
+        return
 
     with st.sidebar:
         manifest_path = Path(st.text_input("Manifest path", value="manifests/smoke_manifest.parquet"))
