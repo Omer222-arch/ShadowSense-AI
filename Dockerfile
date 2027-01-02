@@ -5,6 +5,7 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
+    PYTHONPATH=/app \
     SHADOWSENSE_MANIFEST=manifests/smoke_manifest.parquet \
     SHADOWSENSE_MODELS_DIR=artifacts/runs \
     SHADOWSENSE_ARTIFACTS_DIR=artifacts
@@ -26,4 +27,4 @@ RUN pip install --upgrade pip && \
 
 EXPOSE 7860
 
-CMD ["sh", "-c", "uvicorn api.app:app --host 0.0.0.0 --port ${PORT:-7860}"]
+CMD ["sh", "-c", "test -f /app/artifacts/runs/baseline_unet_b1_f100_s42/best.pt || python scripts/init_demo_container.py; uvicorn api.app:app --host 0.0.0.0 --port ${PORT:-7860}"]

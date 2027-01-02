@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 from scripts.audit import generate_smoke_dataset
 from scripts.train import train_from_config
@@ -12,7 +17,7 @@ def main() -> None:
     root = Path(".")
     data_dir = root / "data_cache" / "smoke"
     manifest_path = root / "manifests" / "smoke_manifest.parquet"
-    db_path = root / "artifacts" / "registry.db"
+    db_path = root / "artifacts" / "demo_registry.db"
     runs_dir = root / "artifacts" / "runs"
 
     generate_smoke_dataset(
